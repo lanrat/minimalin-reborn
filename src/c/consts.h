@@ -5,6 +5,15 @@
 
 #define NOW 0
 
+// How long a weather reading stays on screen without a newer one (seconds).
+#define WEATHER_STALE_LIMIT (2 * 60 * 60)
+// First retry delay after an unanswered weather request (seconds); it doubles
+// on each further one, up to the refresh rate.
+#define WEATHER_RETRY_MIN 60
+// Retries are checked once a minute; one due within this many seconds of a
+// check goes out on that check rather than the next.
+#define WEATHER_RETRY_SLACK 15
+
 #ifdef PBL_PLATFORM_EMERY
 #define RAINBOW_HAND_OFFSET_X 5
 #define RAINBOW_HAND_OFFSET_Y 81

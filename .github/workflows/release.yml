@@ -13,6 +13,12 @@ env:
   # Rebble has no publish CLI, so its upload needs the store's app ID in the URL.
   # (The Pebble/repebble publish below resolves the app from the PBW's UUID.)
   REBBLE_APP_ID: 63792649c6c24a000a815e70
+  # Pinned so a release builds the same way every time, instead of with
+  # whatever pebble-tool and SDK happen to be newest that day. Bump these on
+  # purpose (and in .devcontainer/devcontainer.json): `pebble sdk list` shows
+  # the SDKs available, PyPI the pebble-tool versions.
+  PEBBLE_TOOL_VERSION: 5.3.3
+  PEBBLE_SDK_VERSION: '4.44'
 
 jobs:
   build:
@@ -36,7 +42,7 @@ jobs:
 
       - name: Install Pebble SDK
         run: |
-          uv tool install pebble-tool
+          uv tool install "pebble-tool==${PEBBLE_TOOL_VERSION}"
           echo "$HOME/.local/bin" >> $GITHUB_PATH
 
       - name: Install Pebble SDK dependencies
@@ -45,7 +51,13 @@ jobs:
           # byte-compiling it. Upstream's problem, not ours.
           PYTHONWARNINGS: ignore::SyntaxWarning
         run: |
-          pebble sdk install latest
+          pebble sdk install "${PEBBLE_SDK_VERSION}"
+
+      - name: Run unit tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libcmocka-dev
+          make test
 
       - name: Build watchface
         run: make

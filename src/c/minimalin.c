@@ -98,10 +98,15 @@ static Quadrants * s_quadrants;
 static Config * s_config;
 static Messenger * s_messenger;
 
+// The pending weather request timer, and when (in ms since the epoch) it fires.
 static AppTimer * s_weather_request_timer;
-static int s_weather_request_timeout;
-
-static int s_js_ready;
+static uint64_t s_weather_request_due_ms;
+// Retry pacing. Every request that goes out pushes the earliest next attempt
+// back by s_weather_backoff and doubles it, so a phone that never answers (no
+// location, no network, JS not running) is asked less and less often instead
+// of every minute. A weather reply, a reconnect or a JS ready resets it.
+static time_t s_weather_next_attempt;
+static int s_weather_backoff;
 
 static GFont s_font;
 #ifdef HIGH_DPI_INFO
@@ -110,7 +115,8 @@ static GFont s_sub_font;
 
 static tm * s_current_time;
 
-static void schedule_weather_request(int timeout);
+static void schedule_weather_request(const uint32_t delay_ms);
+static void weather_reset_backoff();
 static void mark_dirty_minute_hand_layer();
 static void fetch_health(Context * const context);
 static void update_watch_info_layer_visibility();
@@ -282,8 +288,12 @@ static void config_health_enabled_updated(DictionaryIterator * iter, Tuple * tup
 #endif
 }
 
+// The phone's JS has (re)started. Not a precondition for asking for weather
+// any more: it used to be, and as it is sent once with no retry, losing it left
+// the watch never asking until the face was relaunched. It is still the best
+// moment to ask, so ask now.
 static void js_ready_callback(DictionaryIterator * iter, Tuple * tuple){
-  s_js_ready = true;
+  weather_reset_backoff();
   schedule_weather_request(NOW);
 }
 
@@ -305,6 +315,7 @@ static void weather_requested_callback(DictionaryIterator * iter, Tuple * tuple)
       s_context.weather.high = high_tuple->value->int8;
       s_context.weather.low = low_tuple->value->int8;
     }
+    weather_reset_backoff();
   }
   persist_write_data(PersistKeyWeather, &s_context.weather, sizeof(Weather));
   text_block_mark_dirty(s_weather_info);
@@ -315,6 +326,7 @@ static void messenger_callback(DictionaryIterator * iter){
   if(dict_find(iter, AppKeyConfig)){
     config_save(s_config, PersistKeyConfig);
     s_context.reset_weather = true;
+    weather_reset_backoff();
     schedule_weather_request(NOW);
     quadrants_update(s_quadrants, s_current_time);
     layer_mark_dirty(s_root_layer);
@@ -472,7 +484,7 @@ static void date_info_update_proc(TextBlock * block){
 }
 
 // Hands
-int s_animation_percent;
+static int s_animation_percent;
 
 static void mark_dirty_minute_hand_layer(){
   layer_mark_dirty(s_minute_hand_layer);
@@ -571,9 +583,10 @@ static void weather_info_update_proc(TextBlock * block){
   const Context * const context = (Context *) text_block_get_context(block);
   const Config * const config = context->config;
   const Weather weather = context->weather;
-  const int timeout = (config_get_int(config, ConfigKeyRefreshRate) + 5) * 60;
-  const int expiration =  weather.timestamp + timeout;
-  const bool weather_valid = time(NULL) < expiration;
+  // Keep showing the last reading well past its refresh time: a refresh that
+  // fails for a few minutes (phone out of reach, slow location fix) should not
+  // blank the block. Only a reading too old to trust is dropped.
+  const bool weather_valid = weather.timestamp != 0 && time(NULL) < weather.timestamp + WEATHER_STALE_LIMIT;
   if(weather_valid){
     snprintf(info_buffer, sizeof(info_buffer), "%c%d°", weather.icon, converted_temperature(config, weather.temperature));
 #ifdef HIGH_DPI_INFO
@@ -594,40 +607,66 @@ static void weather_info_update_proc(TextBlock * block){
 #endif
 }
 
-static void send_weather_request_callback(void * context){
-  s_weather_request_timer = NULL;
-  const int timeout = config_get_int(s_config, ConfigKeyRefreshRate) * 60;
-  const int expiration =  s_context.weather.timestamp + timeout;
-  const bool almost_expired = time(NULL) > expiration;
-  const bool can_update_weather = (s_context.reset_weather || almost_expired) && s_js_ready;
-  if(can_update_weather){
-    if(config_get_bool(s_config, ConfigKeyWeatherEnabled)){
-      DictionaryIterator *out_iter;
-      AppMessageResult result = app_message_outbox_begin(&out_iter);
-      if(result == APP_MSG_OK) {
-        const int value = 1;
-        dict_write_int(out_iter, AppKeyWeatherRequest, &value, sizeof(int), true);
-        result = app_message_outbox_send();
-        if(result != APP_MSG_OK) {
-          schedule_weather_request(5000);
-        }
-      } else {
-        schedule_weather_request(5000);
-      }
-    }
-  }
+static uint64_t now_ms(){
+  time_t seconds;
+  uint16_t millis;
+  time_ms(&seconds, &millis);
+  return (uint64_t) seconds * 1000 + millis;
 }
 
-static void schedule_weather_request(const int timeout){
-  const int expiration = time(NULL) + timeout;
+static void weather_reset_backoff(){
+  s_weather_backoff = WEATHER_RETRY_MIN;
+  s_weather_next_attempt = 0;
+}
+
+static void send_weather_request_callback(void * context){
+  s_weather_request_timer = NULL;
+  if(!config_get_bool(s_config, ConfigKeyWeatherEnabled)){
+    return;
+  }
+  const time_t now = time(NULL);
+  const int refresh = config_get_int(s_config, ConfigKeyRefreshRate) * 60;
+  // A timestamp in the future means the clock was set back; refresh rather
+  // than wait for the clock to catch up with it.
+  const bool due = s_context.reset_weather
+    || now >= s_context.weather.timestamp + refresh
+    || s_context.weather.timestamp > now;
+  // Checks only run on the minute tick, so a retry due a second after one would
+  // otherwise wait a whole extra minute: count anything within the slack as due.
+  if(!due || now + WEATHER_RETRY_SLACK < s_weather_next_attempt){
+    return;
+  }
+  DictionaryIterator *out_iter;
+  if(app_message_outbox_begin(&out_iter) != APP_MSG_OK){
+    // Our outbox is busy; nothing reached the phone, so no backoff. The next
+    // minute tick tries again.
+    return;
+  }
+  const int value = 1;
+  dict_write_int(out_iter, AppKeyWeatherRequest, &value, sizeof(int), true);
+  if(app_message_outbox_send() != APP_MSG_OK){
+    return;
+  }
+  // Wait for the answer before asking again. A weather reply resets this; a
+  // failure reply, a NACK or silence leave it, so the retries spread out from
+  // a minute up to the refresh rate.
+  s_weather_next_attempt = now + s_weather_backoff;
+  const int max_backoff = refresh > WEATHER_RETRY_MIN ? refresh : WEATHER_RETRY_MIN;
+  s_weather_backoff = s_weather_backoff * 2 < max_backoff ? s_weather_backoff * 2 : max_backoff;
+}
+
+// Run the request check after delay_ms, or sooner if one is already pending
+// sooner. Never pushes a pending check later.
+static void schedule_weather_request(const uint32_t delay_ms){
+  const uint64_t due = now_ms() + delay_ms;
   if(s_weather_request_timer){
-    if(expiration < s_weather_request_timeout){
-      s_weather_request_timeout = expiration;
-      app_timer_reschedule(s_weather_request_timer, timeout);
+    if(due < s_weather_request_due_ms){
+      s_weather_request_due_ms = due;
+      app_timer_reschedule(s_weather_request_timer, delay_ms);
     }
   }else{
-    s_weather_request_timeout = expiration;
-    s_weather_request_timer = app_timer_register(timeout, send_weather_request_callback, NULL);
+    s_weather_request_due_ms = due;
+    s_weather_request_timer = app_timer_register(delay_ms, send_weather_request_callback, NULL);
   }
 }
 
@@ -681,9 +720,9 @@ static void steps_info_update_proc(TextBlock * block){
 #endif
   char step_text[16] = {0};
   const GColor info_color = config_get_color(config, ConfigKeyInfoColor);
-  if(steps > 10000){
+  if(steps >= 10000){
     snprintf(step_text, sizeof(step_text), "y%dk", steps / 1000);
-  }else if(steps > 1000){
+  }else if(steps >= 1000){
     snprintf(step_text, sizeof(step_text), "y%d.%dk", steps / 1000, (steps % 1000) / 100);
   }else{
     snprintf(step_text, sizeof(step_text), "y%d", steps);
@@ -692,7 +731,9 @@ static void steps_info_update_proc(TextBlock * block){
 #ifdef HIGH_DPI_INFO
   // Distance walked today, under the step count. "km" and "mi" are letters, so
   // like the weekday this line is system Gothic rather than Nupe.
-  char distance_text[12] = {0};
+  // Sized for any int the format can print, not just realistic distances, so
+  // the compiler can prove it never truncates.
+  char distance_text[24] = {0};
   if(config_get_bool(config, ConfigKeyExtraDetail)){
 #ifdef SCREENSHOT
     const int meters = 4823;  // mock distance renders as "4.8 km"
@@ -737,6 +778,7 @@ static void update_watch_info_layer_visibility(){
 
 static void bt_handler(bool connected){
   if(connected){
+    weather_reset_backoff();
     schedule_weather_request(NOW);
   }
   s_context.bluetooth_connected = connected;
@@ -759,11 +801,12 @@ static void step_handler(HealthEventType event, void * context){
 
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed){
   if(HOUR_UNIT & units_changed){
-    bool vibrate_on_the_hour = config_get_bool(s_config, ConfigKeyVibrateOnTheHour);
-    if (vibrate_on_the_hour) {
-      if( !PBL_IF_HEALTH_ELSE(config_get_bool(s_config, ConfigKeyHealthEnabled), false)  ||
-        !(health_service_peek_current_activities() &
-          (HealthActivitySleep | HealthActivityRestfulSleep)) ){
+    if(config_get_bool(s_config, ConfigKeyVibrateOnTheHour)){
+      // Stay quiet while asleep (when Health is on to tell) and during Quiet
+      // Time, which the firmware does not apply to app vibrations by itself.
+      const bool asleep = PBL_IF_HEALTH_ELSE(config_get_bool(s_config, ConfigKeyHealthEnabled), false)
+        && (health_service_peek_current_activities() & (HealthActivitySleep | HealthActivityRestfulSleep));
+      if(!asleep && !quiet_time_is_active()){
         vibes_short_pulse();
       }
     }
@@ -798,7 +841,7 @@ static void implementation_update(Animation *animation,
   layer_mark_dirty(s_minute_hand_layer);
 }
 
-const AnimationImplementation implementation = {
+static const AnimationImplementation implementation = {
   .update = implementation_update,
 };
 
@@ -875,7 +918,9 @@ static void main_window_load(Window *window) {
   s_watch_info = quadrants_add_text_block(s_quadrants, s_root_layer, s_font, Tail, s_current_time);
   text_block_set_context(s_watch_info, &s_context);
   text_block_set_update_proc(s_watch_info, watch_info_update_proc);
-  bluetooth_connection_service_subscribe(bt_handler);
+  connection_service_subscribe((ConnectionHandlers) {
+    .pebble_app_connection_handler = bt_handler
+  });
   bt_handler(connection_service_peek_pebble_app_connection());
   battery_state_service_subscribe(battery_handler);
   battery_handler(battery_state_service_peek());
@@ -949,10 +994,10 @@ static void main_window_unload(Window *window) {
 
   layer_destroy(s_tick_layer);
 
-  if(config_get_bool(s_config, ConfigKeyHealthEnabled)){
-    health_service_events_unsubscribe();
-  }
-  bluetooth_connection_service_unsubscribe();
+  // Subscribed unconditionally in main_window_load, so unsubscribed the same way.
+  health_service_events_unsubscribe();
+  connection_service_unsubscribe();
+  battery_state_service_unsubscribe();
   unobstructed_area_service_unsubscribe();
 
   s_quadrants = quadrants_destroy(s_quadrants);
@@ -989,8 +1034,7 @@ static void init() {
 #endif
   };
   s_messenger = messenger_create(ARRAY_LENGTH(messages), messenger_callback, messages);
-  s_weather_request_timeout = 0;
-  s_js_ready = false;
+  weather_reset_backoff();
 #if defined(PBL_PLATFORM_GABBRO)
   s_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_NUPE_33));
 #elif defined(PBL_PLATFORM_EMERY)

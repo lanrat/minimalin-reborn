@@ -12,8 +12,8 @@
 		6080
 	],
 	"onCreateCommand": {
-		"apt": "sudo apt update && sudo apt install -y libsdl2-dev",
-		"pebble-tool": "curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install pebble-tool && pebble sdk install latest"
+		"apt": "sudo apt update && sudo apt install -y libsdl2-dev libcmocka-dev",
+		"pebble-tool": "curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install pebble-tool==5.3.3 && pebble sdk install 4.44"
 	},
 	"remoteEnv": {
 		"LOCALWORKSPACEFOLDERBASENAME": "${localWorkspaceFolderBasename}",
