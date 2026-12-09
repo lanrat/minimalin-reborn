@@ -1,0 +1,14 @@
+# Keeps the GitHub Actions the workflows use up to date. Dependabot can't track
+# pebble-tool or the Pebble SDK (pinned in scripts/pebble-versions.env); the
+# check-versions workflow opens an issue when those have newer releases.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # One PR for all action updates rather than one per action.
+    groups:
+      actions:
+        patterns:
+          - '*'

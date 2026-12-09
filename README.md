@@ -66,7 +66,9 @@ Every build uses the pebble-tool and Pebble SDK versions pinned in
 `scripts/pebble-versions.env`: both GitHub workflows and the devcontainer
 install them with `scripts/install-pebble.sh`, which also works locally. To move
 to newer versions, check `pebble sdk list`, build and test locally with them,
-then bump that file.
+then bump that file. You don't have to remember to check: the weekly
+`check-versions` workflow opens an issue when either has a newer release, and
+Dependabot opens a PR when the GitHub Actions the workflows use do.
 
 ### CI
 
