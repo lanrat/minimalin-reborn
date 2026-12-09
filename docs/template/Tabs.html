@@ -3,7 +3,7 @@
     <div class="item-container-header">{{ header }}</div>
     <div class="item tab-buttons">
       {{#each source}}
-        <a name="tab-bt" class="tab-button bt-icon {{ value === ~/value ? 'active' : '' }}" on-click="update_current_tab:{{value}}">{{ label }}</a>
+        <a name="tab-bt" class="tab-button bt-icon {{ value === ~/value ? 'active' : '' }}" on-click="['update_current_tab', value]">{{ label }}</a>
       {{/each}}
     </div>
   </div>

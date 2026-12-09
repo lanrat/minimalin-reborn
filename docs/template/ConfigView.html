@@ -76,7 +76,7 @@
           <div class="item-container-content">
             <div class="item" id="modal_button_container">
               <a class="item-button" on-click="closeModal">CANCEL</a>
-              <a class="item-button" on-click="saveTheme:{{ themeName }},{{ overrideTheme }}">SAVE</a>
+              <a class="item-button" on-click="['saveTheme', themeName, overrideTheme]">SAVE</a>
             </div>
           </div>
         </div>
@@ -86,7 +86,7 @@
       <div class="item-container-content">
         <div id="themes" class="item">
           {{#each themes:i}}
-          <input type="button" class="{{ selected_theme === i ? 'disabled' : ''}} secondary-button item-button theme-button {{ bw ? 'theme-button-n2' : 'theme-button-n4' }}" value="{{ name }}" on-click="theme_selected:{{ i }}">
+          <input type="button" class="{{ selected_theme === i ? 'disabled' : ''}} secondary-button item-button theme-button {{ bw ? 'theme-button-n2' : 'theme-button-n4' }}" value="{{ name }}" on-click="['theme_selected', i]">
           {{/each}}
         </div>
         {{#if !bw }}
@@ -115,7 +115,7 @@
     <Toggle label="Date" value="{{ date_displayed }}" inverted/>
     <Toggle value="{{ weather_enabled }}" label="Weather"/>
     {{#if weather_enabled}}
-    <div intro-outro='slide'>
+    <div slide-in-out>
       <Tabs source="{{ temparetureUnitSource }}" value="{{ temperature_unit }}" header="Temperature unit"/>
       <Tabs source="{{ refreshRateSource }}" value="{{ refresh_rate }}" header="Refresh rate"/>
     </div>
@@ -123,14 +123,14 @@
     {{#if platform != 'aplite'}}
     <Toggle value="{{ health_enabled }}" label="Steps (requires Pebble Health)"/>
     {{#if health_enabled && extraDetail}}
-    <div intro-outro='slide'>
+    <div slide-in-out>
       <Tabs source="{{ distanceUnitSource }}" value="{{ distance_unit }}" header="Distance unit"/>
     </div>
     {{/if}}
     {{/if}}
     <Toggle value="{{ bluetoothIconEnabled }}" label="Bluetooth disconnected icon"/>
     {{#if bluetoothIconEnabled }}
-    <div intro-outro='slide'>
+    <div slide-in-out>
       <Tabs source="{{ bluetoothSource }}" value="{{ bluetooth_icon }}"/>
     </div>
     {{/if}}
@@ -536,9 +536,9 @@
        }
 
      });
-     this.on('theme_selected', function(event, i){
+     this.on('theme_selected', function(ctx, i){
        this.set('selected_theme', i);
-       this.set(event.context);
+       this.set(ctx.get());
      });
      this.on('ToggleWithItemColor.clicked', function(event){
        this.set('selected_theme', false);

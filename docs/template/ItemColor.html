@@ -10,7 +10,7 @@
             {{#each layout}}
               {{#each line}}
                 <i class="color-box {{ selectable }} {{ roundedTL }} {{ roundedTR }} {{ roundedBL }} {{ roundedBR }}"
-                   style="width:{{ itemWidth }}%;height:{{ itemHeight }}%;background:{{ css_color }};" on-click="setColor:{{color}}">
+                   style="width:{{ itemWidth }}%;height:{{ itemHeight }}%;background:{{ css_color }};" on-click="['setColor', color]">
                 </i>
               {{/each}}
             {{/each}}

@@ -43,4 +43,3 @@
 	return slide;
 
 }));
-//# sourceMappingURL=ractive-transitions-slide.umd.js.map
