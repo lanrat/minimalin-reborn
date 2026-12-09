@@ -113,20 +113,32 @@ forks.
 
 ### Creating a Release
 
-To create a new tagged GitHub release:
-
 **Important**: Pebble apps require versions in `X.Y` format (patch must be 0). Use minor version bumps only.
 
-```bash
-# 1. Commit your changes. There is no version to bump by hand — the tag is the
-#    version, and the build reads it from `git describe`.
+There is no version to bump by hand: the tag is the version, and the build reads
+it from `git describe`, so the released .pbw carries `X.Y.0`. Pushing a `vX.Y`
+tag runs the release workflow, which builds, creates the GitHub release and
+publishes to both appstores.
 
-# 2. Create and push the tag
-git tag -a vX.Y
-git push --tags
+The appstores get one short paragraph of release notes. Write it as plain text
+(Markdown isn't rendered there); a blank line ends it. Create the release either way:
 
-# The GitHub Action builds from the tag, so the released .pbw carries X.Y.0
-```
+- **With git:** an annotated tag, whose message's first paragraph is the store
+  text. The rest of the message stays in the tag.
+
+  ```bash
+  git tag -a vX.Y -F notes.txt   # or -m "..."
+  git push origin vX.Y
+  ```
+
+  Git drops lines starting with `#` from tag messages; add
+  `--cleanup=verbatim` to keep them.
+
+  The GitHub release gets notes generated from the merged pull requests.
+
+- **On GitHub's website:** Releases → Draft a new release, type a new tag
+  `vX.Y` on `main`, write the description, and publish. The description's
+  first paragraph is the store text, and the description is kept as written.
 
 ### Appstore publishing secrets
 

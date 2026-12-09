@@ -62,25 +62,51 @@ jobs:
             cp "$f" "${f%.pbw}-${{ github.ref_name }}.pbw"
           done
 
+      # The stores get one short paragraph of release notes. It comes from, in
+      # order: an annotated tag's message (`git tag -a`); otherwise, for a tag
+      # created by publishing a release on GitHub's website (which makes a
+      # lightweight tag, with no message), the first paragraph of that
+      # release's description; otherwise just the tag name. Collected before the
+      # Release step, which would otherwise replace a description typed on the
+      # website with generated notes.
+      - name: Collect release notes
+        id: notes
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if release_body="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.body // ""' 2>/dev/null)"; then
+            existing_release=true
+          else
+            existing_release=false
+            release_body=""
+          fi
+          if [ "$(git cat-file -t "refs/tags/${TAG}")" = tag ]; then
+            notes="$(git for-each-ref "refs/tags/${TAG}" --format='%(contents:subject)')"
+          else
+            # The description's first paragraph, joined into one line. Bodies
+            # typed on the website use CRLF line endings.
+            notes="$(printf '%s\n' "$release_body" | tr -d '\r' \
+              | awk 'NF { printf "%s%s", (n++ ? " " : ""), $0; next } n { exit }')"
+          fi
+          [ -n "$notes" ] || notes="$TAG"
+          echo "existing_release=${existing_release}" >> "$GITHUB_OUTPUT"
+          # A random delimiter, so no text in the notes can end the value early.
+          delim="NOTES_$(openssl rand -hex 8)"
+          { echo "RELEASE_NOTES<<${delim}"; echo "$notes"; echo "$delim"; } >> "$GITHUB_ENV"
+          echo "Store release notes: $notes"
+
       - name: Release
         uses: softprops/action-gh-release@v3
         if: github.ref_type == 'tag'
         with:
-          generate_release_notes: true
+          # Only when this step creates the release: generated notes would
+          # replace the description of a release published on the website.
+          generate_release_notes: ${{ steps.notes.outputs.existing_release != 'true' }}
           files: |
             ${{ github.workspace }}/build/*-${{ github.ref_name }}.pbw
-
-      - name: Collect release notes
-        if: github.ref_type == 'tag'
-        run: |
-          # Annotated tag message if there is one, otherwise just the tag name.
-          notes="$(git for-each-ref "refs/tags/${{ github.ref_name }}" --format='%(contents:subject)')"
-          [ -n "$notes" ] || notes="${{ github.ref_name }}"
-          {
-            echo "RELEASE_NOTES<<NOTES_EOF"
-            echo "$notes"
-            echo "NOTES_EOF"
-          } >> "$GITHUB_ENV"
 
       # A step's `if:` can't read secrets, so this step reports which stores have
       # credentials configured, as true/false only, and each publish step below
