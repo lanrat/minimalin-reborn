@@ -94,6 +94,18 @@
       "flint",
       "gabbro"
     ],
+    "usesPermissions": [
+      "Location",
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "api.open-meteo.com",
+            "lanrat.github.io"
+          ]
+        }
+      }
+    ],
     "uuid": "e8e629e5-bdc8-4a51-be35-1ffbfbc149e0",
     "watchapp": {
       "hiddenApp": false,
