@@ -4,6 +4,21 @@
 
 // #define DEBUG 1
 
+// Knock out every other pixel of the rect in the background color, so whatever
+// was drawn there reads at about half strength. Done this way rather than with
+// a dimmer color because there often isn't one: the default info color is
+// already the darkest gray above black in the 64-color palette, and the B&W
+// platforms have no grays at all. The pattern is anchored to the screen (the
+// layer fills it), so it doesn't shift as the block moves.
+static void dim_rect(GContext * ctx, const GRect rect, const GColor background){
+  graphics_context_set_stroke_color(ctx, background);
+  for(int y = rect.origin.y; y < rect.origin.y + rect.size.h; y++){
+    for(int x = rect.origin.x + ((rect.origin.x + y) & 1); x < rect.origin.x + rect.size.w; x += 2){
+      graphics_draw_pixel(ctx, GPoint(x, y));
+    }
+  }
+}
+
 static void text_block_update_proc(struct Layer *layer, GContext *ctx){
   TextBlock * text_block = * (TextBlock**) layer_get_data(layer);
   text_block->updating = true;
@@ -24,6 +39,9 @@ static void text_block_update_proc(struct Layer *layer, GContext *ctx){
 #endif
     graphics_context_set_text_color(ctx, text_block->color);
     graphics_draw_text(ctx, text_block->text, text_block->font, frame, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+    if(text_block->dimmed){
+      dim_rect(ctx, frame, text_block->dim_background);
+    }
 #ifdef HIGH_DPI_INFO
     if(sub_height > 0){
       const int sub_y = text_block->sub_above
@@ -35,6 +53,9 @@ static void text_block_update_proc(struct Layer *layer, GContext *ctx){
                                     sub_height + SUB_TEXT_SLACK);
       graphics_context_set_text_color(ctx, text_block->sub_color);
       graphics_draw_text(ctx, text_block->sub_text, text_block->sub_font, sub_frame, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+      if(text_block->dimmed){
+        dim_rect(ctx, sub_frame, text_block->dim_background);
+      }
     }
 #endif
   }
@@ -80,6 +101,12 @@ void text_block_set_text(TextBlock * text_block, const char * text, const GColor
   strncpy(text_block->text, text, sizeof(text_block->text) - 1);
   text_block->text[sizeof(text_block->text) - 1] = '\0';
   text_block->color = color;
+  text_block_mark_dirty(text_block);
+}
+
+void text_block_set_dimmed(TextBlock * text_block, const bool dimmed, const GColor background){
+  text_block->dimmed = dimmed;
+  text_block->dim_background = background;
   text_block_mark_dirty(text_block);
 }
 

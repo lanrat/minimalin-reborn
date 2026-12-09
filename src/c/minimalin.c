@@ -553,6 +553,7 @@ static int converted_temperature(const Config * const config, const int celsius)
 
 static void weather_info_update_proc(TextBlock * block){
   char info_buffer[10] = {0};
+  bool overdue = false;
 #ifdef HIGH_DPI_INFO
   // Today's low and high, as "12° 24°". Nupe has no "/" glyph, a hyphen
   // separator is unreadable against negative temperatures ("-18--4"), and a
@@ -586,7 +587,12 @@ static void weather_info_update_proc(TextBlock * block){
   // Keep showing the last reading well past its refresh time: a refresh that
   // fails for a few minutes (phone out of reach, slow location fix) should not
   // blank the block. Only a reading too old to trust is dropped.
-  const bool weather_valid = weather.timestamp != 0 && time(NULL) < weather.timestamp + WEATHER_STALE_LIMIT;
+  const time_t now = time(NULL);
+  const bool weather_valid = weather.timestamp != 0 && now < weather.timestamp + WEATHER_STALE_LIMIT;
+  // Past its refresh time plus a grace period for the refresh itself, the
+  // reading is still shown but dimmed, so an old one doesn't pass for current.
+  const int refresh = config_get_int(config, ConfigKeyRefreshRate) * 60;
+  overdue = now >= weather.timestamp + refresh + WEATHER_DIM_GRACE;
   if(weather_valid){
     snprintf(info_buffer, sizeof(info_buffer), "%c%d°", weather.icon, converted_temperature(config, weather.temperature));
 #ifdef HIGH_DPI_INFO
@@ -600,6 +606,7 @@ static void weather_info_update_proc(TextBlock * block){
 #endif
   const GColor info_color = config_get_color(s_config, ConfigKeyInfoColor);
   text_block_set_text(block, info_buffer, info_color);
+  text_block_set_dimmed(block, overdue, config_get_color(s_config, ConfigKeyBackgroundColor));
 #ifdef HIGH_DPI_INFO
   // Empty when the setting is off or the forecast is missing, which is how the
   // second line disappears again.

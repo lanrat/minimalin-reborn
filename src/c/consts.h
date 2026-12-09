@@ -7,6 +7,9 @@
 
 // How long a weather reading stays on screen without a newer one (seconds).
 #define WEATHER_STALE_LIMIT (2 * 60 * 60)
+// How long past its refresh time a reading is still shown at full strength
+// (seconds), leaving time for the refresh itself; after that it is dimmed.
+#define WEATHER_DIM_GRACE (5 * 60)
 // First retry delay after an unanswered weather request (seconds); it doubles
 // on each further one, up to the refresh rate.
 #define WEATHER_RETRY_MIN 60
