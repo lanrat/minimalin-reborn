@@ -67,14 +67,17 @@ timeline-off:
 wipe:
 	pebble wipe
 
-# Host-side unit tests: the C config store (needs cmocka: libcmocka-dev) and
-# the phone-side weather JS (needs node).
+# Host-side unit tests: the C config store and dimming colors (need cmocka:
+# libcmocka-dev) and the phone-side weather JS (needs node).
 test:
 	mkdir -p build/test
 	$(CC) -std=c99 -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable -Wno-missing-braces -Wno-deprecated-declarations -I test -I src/c \
 		-Wl,--wrap=persist_read_data,--wrap=persist_write_data,--wrap=GColorFromHEX \
 		test/config_test.c src/c/config.c -lcmocka -o build/test/config_test
 	./build/test/config_test
+	$(CC) -std=c99 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -I src/c \
+		test/dim_color_test.c src/c/dim_color.c -lcmocka -o build/test/dim_color_test
+	./build/test/dim_color_test
 	node test/app_test.js src/pkjs/app.js
 
 .PHONY: all build debug test config log install clean size logs screenshot deploy timeline-on timeline-off wipe phone-logs build-config-release build-config-debug set-version

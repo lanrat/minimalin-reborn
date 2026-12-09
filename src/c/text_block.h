@@ -59,7 +59,8 @@ struct TextBlock {
   bool enabled;
   bool ready;
   bool updating;
-  // Drawn at half strength: a checkerboard of the background over the text.
+  // Drawn faded toward the background: in an in-between color when the palette
+  // has one, otherwise with a checkerboard of the background over the text.
   bool dimmed;
   GColor dim_background;
   char text[20];
