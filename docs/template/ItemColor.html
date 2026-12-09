@@ -10,7 +10,7 @@
             {{#each layout}}
               {{#each line}}
                 <i class="color-box {{ selectable }} {{ roundedTL }} {{ roundedTR }} {{ roundedBL }} {{ roundedBR }}"
-                   style="width:{{ itemWidth }}%;height:{{ itemHeight }}%;background:{{ css_color }};" on-click="setColor:{{color}}">
+                   style="width:{{ itemWidth }}%;height:{{ itemHeight }}%;background:{{ css_color }};" on-click="['setColor', color]">
                 </i>
               {{/each}}
             {{/each}}
@@ -48,13 +48,6 @@
  var ITEM_HEIGHT = 100 / LAYOUT.length;
  var BOX_HEIGHT = ITEM_WIDTH * LAYOUT.length;
 
- var layout_color = function(i, j){
-   var color = layout[i][j] || ENUMS.COLOR.EMPTY;
-   if(this.get("sunny")){
-     color = "#" + mappingSunny[color.replace("#", "").toLowerCase()];
-   }
-   return color;
- };
  var selectable = function(color){
    return color !== ENUMS.COLOR.EMPTY ? " selectable" : "";
  };
@@ -70,11 +63,22 @@
  var roundedBR = function(i, j){
    return i === LAYOUT.length - 1 && !LAYOUT[i][j + 1] || !LAYOUT[i][j + 1] && !LAYOUT[i + 1][j] ? " rounded-br" : "";
  };
+ // 0xRRGGBB as a CSS color. The grid's blank cells (false) are transparent;
+ // anything else that isn't a number shows as black.
+ var css_color = function(color){
+   if(color === false){
+     return ENUMS.COLOR.EMPTY;
+   }
+   var n = Number(color);
+   if(!isFinite(n)){
+     n = 0;
+   }
+   var hex = (n & 0xFFFFFF).toString(16);
+   return '#' + '000000'.slice(hex.length) + hex;
+ };
  component.exports = {
    data: function(){
-     ractive = this;
      return {
-       sunny: false,
        show: false,
        disabled: false,
        itemWidth: ITEM_WIDTH,
@@ -88,7 +92,7 @@
              var color = LAYOUT[line][col];
              layout[line].line[col] = {
                color: color,
-               css_color: ractive.css_color(color),
+               css_color: css_color(color),
                selectable: selectable(color),
                roundedTL: roundedTL(line, col),
                roundedTR: roundedTR(line, col),
@@ -115,13 +119,9 @@
        return false;
      });
    },
-   css_color: function(color){
-     var hex = color.toString(16);
-     return '#' + new Array(6 - hex.length + 1).join('0') + hex;
-   },
    computed: {
      css_color: function(){
-       return this.css_color(this.get("color"));
+       return css_color(this.get("color"));
      }
    }
  };
