@@ -4,7 +4,8 @@
 
 
 typedef enum { false, true } bool;
-typedef enum { E_DOES_NOT_EXIST } StatusCode;
+// Values as in the SDK's pebble.h: every status code is negative.
+typedef enum { E_ERROR = -1, E_INTERNAL = -3, E_DOES_NOT_EXIST = -9 } StatusCode;
 
 typedef struct {
   int hex;

@@ -22,7 +22,7 @@ int __wrap_persist_write_data(const uint32_t key, const void * data, const size_
 
 int __wrap_persist_read_data(const uint32_t key, void * buffer, const size_t buffer_size){
   int return_value = mock();
-  if(return_value == E_DOES_NOT_EXIST){
+  if(return_value < 0){
     return return_value;
   }
   memcpy(buffer, mock_ptr_type(void *), return_value);
@@ -96,7 +96,7 @@ static void test_config_load_with_new_default(void **state){
   };
   Config * conf = config_load(1, CONF_SIZE + 1, conf_with_extra_value);
 
-  assert_int_equal(conf->size, CONF_SIZE);
+  assert_int_equal(conf->size, CONF_SIZE + 1);
   ConfValue first_value = conf->data[0];
   assert_int_equal(first_value.key, 2);
   assert_int_equal(first_value.type, ColorConf);
@@ -114,6 +114,16 @@ static void test_config_load_with_new_default(void **state){
   assert_int_equal(fourth_value.type, IntConf);
   assert_int_equal(fourth_value.value.integer, 10);
 
+  config_destroy(conf);
+}
+
+static void test_config_load_with_read_error(void **state){
+  // A status code other than E_DOES_NOT_EXIST must still fall back to the
+  // defaults rather than leave the config uninitialized.
+  will_return(__wrap_persist_read_data, E_INTERNAL);
+  Config * conf = config_load(1, CONF_SIZE, CONF_DEFAULTS);
+  assert_int_equal(conf->size, CONF_SIZE);
+  assert_memory_equal(conf->data, CONF_DEFAULTS, CONF_SIZE * sizeof(ConfValue));
   config_destroy(conf);
 }
 
@@ -233,6 +243,8 @@ int main(void){
   const struct CMUnitTest tests[] = {
     cmocka_unit_test(test_config_load_without_existing_config),
     cmocka_unit_test(test_config_load_with_existing_config),
+    cmocka_unit_test(test_config_load_with_new_default),
+    cmocka_unit_test(test_config_load_with_read_error),
     cmocka_unit_test(test_config_destroy),
     cmocka_unit_test(test_config_set_int_incorrect_key),
     cmocka_unit_test(test_config_set_int_correct_key),

@@ -56,13 +56,15 @@ void config_set_int(Config * conf, const int32_t key, const int32_t value){
 Config * config_load(const int32_t persist_key, const int32_t size, const ConfValue * defaults){
   Config * conf = config_create(size);
   const int read_size = persist_read_data(persist_key, conf->data, size * sizeof(ConfValue));
-  if(read_size == E_DOES_NOT_EXIST){
-    memcpy(conf->data, defaults, size * sizeof(ConfValue));
-  }else{
-    const int config_size = read_size / sizeof(ConfValue);
-    for(int i = config_size; i < size; i++){
-      conf->data[i] = defaults[i];
-    }
+  // Any status code is negative, not just E_DOES_NOT_EXIST. Checking for that
+  // one alone let the others through to the division below, where sizeof made
+  // it unsigned and huge, so nothing was filled in and the config stayed as
+  // uninitialized heap.
+  const int config_size = read_size > 0 ? read_size / (int) sizeof(ConfValue) : 0;
+  // Entries past the end of a shorter, older blob come from the defaults; that
+  // is what lets new settings be appended without breaking existing watches.
+  for(int i = config_size; i < size; i++){
+    conf->data[i] = defaults[i];
   }
   return conf;
 }

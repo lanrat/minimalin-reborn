@@ -484,7 +484,7 @@ static void date_info_update_proc(TextBlock * block){
 }
 
 // Hands
-int s_animation_percent;
+static int s_animation_percent;
 
 static void mark_dirty_minute_hand_layer(){
   layer_mark_dirty(s_minute_hand_layer);
@@ -720,9 +720,9 @@ static void steps_info_update_proc(TextBlock * block){
 #endif
   char step_text[16] = {0};
   const GColor info_color = config_get_color(config, ConfigKeyInfoColor);
-  if(steps > 10000){
+  if(steps >= 10000){
     snprintf(step_text, sizeof(step_text), "y%dk", steps / 1000);
-  }else if(steps > 1000){
+  }else if(steps >= 1000){
     snprintf(step_text, sizeof(step_text), "y%d.%dk", steps / 1000, (steps % 1000) / 100);
   }else{
     snprintf(step_text, sizeof(step_text), "y%d", steps);
@@ -731,7 +731,9 @@ static void steps_info_update_proc(TextBlock * block){
 #ifdef HIGH_DPI_INFO
   // Distance walked today, under the step count. "km" and "mi" are letters, so
   // like the weekday this line is system Gothic rather than Nupe.
-  char distance_text[12] = {0};
+  // Sized for any int the format can print, not just realistic distances, so
+  // the compiler can prove it never truncates.
+  char distance_text[24] = {0};
   if(config_get_bool(config, ConfigKeyExtraDetail)){
 #ifdef SCREENSHOT
     const int meters = 4823;  // mock distance renders as "4.8 km"
@@ -799,11 +801,12 @@ static void step_handler(HealthEventType event, void * context){
 
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed){
   if(HOUR_UNIT & units_changed){
-    bool vibrate_on_the_hour = config_get_bool(s_config, ConfigKeyVibrateOnTheHour);
-    if (vibrate_on_the_hour) {
-      if( !PBL_IF_HEALTH_ELSE(config_get_bool(s_config, ConfigKeyHealthEnabled), false)  ||
-        !(health_service_peek_current_activities() &
-          (HealthActivitySleep | HealthActivityRestfulSleep)) ){
+    if(config_get_bool(s_config, ConfigKeyVibrateOnTheHour)){
+      // Stay quiet while asleep (when Health is on to tell) and during Quiet
+      // Time, which the firmware does not apply to app vibrations by itself.
+      const bool asleep = PBL_IF_HEALTH_ELSE(config_get_bool(s_config, ConfigKeyHealthEnabled), false)
+        && (health_service_peek_current_activities() & (HealthActivitySleep | HealthActivityRestfulSleep));
+      if(!asleep && !quiet_time_is_active()){
         vibes_short_pulse();
       }
     }
@@ -838,7 +841,7 @@ static void implementation_update(Animation *animation,
   layer_mark_dirty(s_minute_hand_layer);
 }
 
-const AnimationImplementation implementation = {
+static const AnimationImplementation implementation = {
   .update = implementation_update,
 };
 
@@ -915,7 +918,9 @@ static void main_window_load(Window *window) {
   s_watch_info = quadrants_add_text_block(s_quadrants, s_root_layer, s_font, Tail, s_current_time);
   text_block_set_context(s_watch_info, &s_context);
   text_block_set_update_proc(s_watch_info, watch_info_update_proc);
-  bluetooth_connection_service_subscribe(bt_handler);
+  connection_service_subscribe((ConnectionHandlers) {
+    .pebble_app_connection_handler = bt_handler
+  });
   bt_handler(connection_service_peek_pebble_app_connection());
   battery_state_service_subscribe(battery_handler);
   battery_handler(battery_state_service_peek());
@@ -989,10 +994,10 @@ static void main_window_unload(Window *window) {
 
   layer_destroy(s_tick_layer);
 
-  if(config_get_bool(s_config, ConfigKeyHealthEnabled)){
-    health_service_events_unsubscribe();
-  }
-  bluetooth_connection_service_unsubscribe();
+  // Subscribed unconditionally in main_window_load, so unsubscribed the same way.
+  health_service_events_unsubscribe();
+  connection_service_unsubscribe();
+  battery_state_service_unsubscribe();
   unobstructed_area_service_unsubscribe();
 
   s_quadrants = quadrants_destroy(s_quadrants);
