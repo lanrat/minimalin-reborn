@@ -13,21 +13,13 @@ env:
   # Rebble has no publish CLI, so its upload needs the store's app ID in the URL.
   # (The Pebble/repebble publish below resolves the app from the PBW's UUID.)
   REBBLE_APP_ID: 63792649c6c24a000a815e70
-  # Pinned so a release builds the same way every time, instead of with
-  # whatever pebble-tool and SDK happen to be newest that day. Bump these on
-  # purpose (and in .devcontainer/devcontainer.json): `pebble sdk list` shows
-  # the SDKs available, PyPI the pebble-tool versions.
-  PEBBLE_TOOL_VERSION: 5.3.3
-  PEBBLE_SDK_VERSION: '4.44'
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    # Job level so the publish steps can test them in their `if:` conditions and
-    # skip cleanly when a store's credentials are not configured.
-    env:
-      PEBBLE_FIREBASE_REFRESH_TOKEN: ${{ secrets.PEBBLE_FIREBASE_REFRESH_TOKEN }}
-      REBBLE_ACCESS_TOKEN: ${{ secrets.REBBLE_ACCESS_TOKEN }}
+    # The store tokens are given only to the step that uses each one, not to the
+    # whole job: the build and test steps run the repository's own code and the
+    # downloaded SDK, and have no need to see them.
     steps:
       - uses: actions/checkout@v6
 
@@ -40,18 +32,9 @@ jobs:
           # static key, which is what we want (and silences a warning about it).
           cache-dependency-glob: ''
 
+      # Versions pinned in scripts/pebble-versions.env.
       - name: Install Pebble SDK
-        run: |
-          uv tool install "pebble-tool==${PEBBLE_TOOL_VERSION}"
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-
-      - name: Install Pebble SDK dependencies
-        env:
-          # libpebble2 has invalid escape sequences that Python 3.12 flags while
-          # byte-compiling it. Upstream's problem, not ours.
-          PYTHONWARNINGS: ignore::SyntaxWarning
-        run: |
-          pebble sdk install "${PEBBLE_SDK_VERSION}"
+        run: scripts/install-pebble.sh
 
       - name: Run unit tests
         run: |
@@ -60,6 +43,8 @@ jobs:
           make test
 
       - name: Build watchface
+        env:
+          PYTHONWARNINGS: ignore::SyntaxWarning
         run: make
 
       - name: Upload PBW to Action
@@ -97,9 +82,23 @@ jobs:
             echo "NOTES_EOF"
           } >> "$GITHUB_ENV"
 
-      - name: Publish to Pebble appstore
-        if: github.ref_type == 'tag' && env.PEBBLE_FIREBASE_REFRESH_TOKEN != ''
+      # A step's `if:` can't read secrets, so this step reports which stores have
+      # credentials configured, as true/false only, and each publish step below
+      # is skipped cleanly when its store's are missing.
+      - name: Check store credentials
+        id: creds
+        if: github.ref_type == 'tag'
         env:
+          PEBBLE_FIREBASE_REFRESH_TOKEN: ${{ secrets.PEBBLE_FIREBASE_REFRESH_TOKEN }}
+          REBBLE_ACCESS_TOKEN: ${{ secrets.REBBLE_ACCESS_TOKEN }}
+        run: |
+          echo "pebble=$([ -n "$PEBBLE_FIREBASE_REFRESH_TOKEN" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "rebble=$([ -n "$REBBLE_ACCESS_TOKEN" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to Pebble appstore
+        if: github.ref_type == 'tag' && steps.creds.outputs.pebble == 'true'
+        env:
+          PEBBLE_FIREBASE_REFRESH_TOKEN: ${{ secrets.PEBBLE_FIREBASE_REFRESH_TOKEN }}
           # Public Firebase web API key baked into pebble-tool; override only if it changes.
           # cspell:disable-next-line
           PEBBLE_FIREBASE_API_KEY: ${{ vars.PEBBLE_FIREBASE_API_KEY || 'AIzaSyBZ9Cdvwwv9At2lPmc8TxyyEqSXGXejGvc' }}
@@ -124,7 +123,9 @@ jobs:
             --release-notes "$RELEASE_NOTES"
 
       - name: Publish to Rebble appstore
-        if: github.ref_type == 'tag' && env.REBBLE_ACCESS_TOKEN != ''
+        if: github.ref_type == 'tag' && steps.creds.outputs.rebble == 'true'
+        env:
+          REBBLE_ACCESS_TOKEN: ${{ secrets.REBBLE_ACCESS_TOKEN }}
         run: |
           response="$(curl -sS --fail-with-body -X POST \
             "https://appstore-api.rebble.io/api/dp/app/${REBBLE_APP_ID}/release" \

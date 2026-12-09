@@ -62,10 +62,18 @@ set-version`) has created `package.json` at least once.
 
 ### SDK version
 
-The release workflow and the devcontainer pin pebble-tool and the Pebble SDK
-(`PEBBLE_TOOL_VERSION` and `PEBBLE_SDK_VERSION` in
-`.github/workflows/release.yml`). To move to a newer one, check `pebble sdk list`,
-build and test locally with it, then bump both places together.
+Every build uses the pebble-tool and Pebble SDK versions pinned in
+`scripts/pebble-versions.env`: both GitHub workflows and the devcontainer
+install them with `scripts/install-pebble.sh`, which also works locally. To move
+to newer versions, check `pebble sdk list`, build and test locally with them,
+then bump that file.
+
+### CI
+
+`.github/workflows/ci.yml` builds and tests every pull request and every push
+to `main`, and attaches the PBW to the run for trying on a watch. It uses no
+secrets and only a read-only token, so it is safe to run on pull requests from
+forks.
 
 ### Creating a Release
 
