@@ -99,47 +99,73 @@
     <div class="section">
     </div>
     {{#if !bw }}
+    {{#if supports.hour_hand_color }}
     <ItemColor color="{{ hour_hand_color }}" label="Hour hand color"/>
+    {{/if}}
+    {{#if supports.minute_hand_color && supports.rainbow_mode }}
     <ToggleWithItemColor toggleLabel="Use rainbow minute hand" toggleValue="{{ rainbow_mode }}" colorItemValue="{{ minute_hand_color }}" colorItemLabel="Minute hand color" footer="Overrides color selection for the minute hand" toggleFirst/>
+    {{/if}}
+    {{#if supports.time_color }}
     <ItemColor color="{{ time_color }}" label="Numbers and ticks color"/>
+    {{/if}}
+    {{#if supports.background_color }}
     <ItemColor color="{{ background_color }}" label="Background color"/>
     {{/if}}
+    {{/if}}
+    {{#if supports.vibrate_on_the_hour }}
     <Toggle label="Vibrate every full hour" value="{{ vibrate_on_the_hour }}" footer="{{ health ? 'Off during Quiet Time, and during sleep when Steps is on' : 'Off during Quiet Time' }}" />
+    {{/if}}
+    {{#if supports.military_time }}
     <Toggle label="24h format" value="{{ military_time }}"/>
+    {{/if}}
     <div class="section">
       <div>Complications</div>
     </div>
-    {{#if !bw }}
+    {{#if !bw && supports.info_color }}
     <ItemColor color="{{ info_color }}" label="Color"/>
     {{/if}}
+    {{#if supports.date_displayed }}
     <Toggle label="Date" value="{{ date_displayed }}" inverted/>
+    {{/if}}
+    {{#if supports.weather_enabled }}
     <Toggle value="{{ weather_enabled }}" label="Weather"/>
-    {{#if weather_enabled}}
+    {{#if weather_enabled && (supports.temperature_unit || supports.refresh_rate) }}
     <div slide-in-out>
+      {{#if supports.temperature_unit }}
       <Tabs source="{{ temperatureUnitSource }}" value="{{ temperature_unit }}" header="Temperature unit"/>
+      {{/if}}
+      {{#if supports.refresh_rate }}
       <Tabs source="{{ refreshRateSource }}" value="{{ refresh_rate }}" header="Refresh rate"/>
+      {{/if}}
     </div>
     {{/if}}
-    {{#if health}}
+    {{/if}}
+    {{#if health && supports.health_enabled }}
     <Toggle value="{{ health_enabled }}" label="Steps (requires Pebble Health)"/>
-    {{#if health_enabled && extraDetail}}
+    {{#if health_enabled && extraDetail && supports.distance_unit }}
     <div slide-in-out>
       <Tabs source="{{ distanceUnitSource }}" value="{{ distance_unit }}" header="Distance unit"/>
     </div>
     {{/if}}
     {{/if}}
+    {{#if supports.bluetooth_icon }}
     <Toggle value="{{ bluetoothIconEnabled }}" label="Bluetooth disconnected icon"/>
     {{#if bluetoothIconEnabled }}
     <div slide-in-out>
       <Tabs source="{{ bluetoothSource }}" value="{{ bluetooth_icon }}"/>
     </div>
     {{/if}}
+    {{/if}}
+    {{#if supports.battery_displayed_at }}
     <Toggle value="{{ batteryIconEnabled }}" label="Low battery icon"/>
     {{#if batteryIconEnabled }}
       <Tabs source="{{ batteryDisplayedAtSource }}" value="{{ battery_displayed_at }}" header="Display a battery icon when battery goes below"/>
     {{/if}}
+    {{/if}}
+    {{#if supports.quiet_time_visible }}
     <Toggle value="{{ quiet_time_visible }}" label="Quiet Time icon" footer="Show an icon while Quiet Time is active"/>
-    {{#if highDpi }}
+    {{/if}}
+    {{#if highDpi && supports.extra_detail }}
     <Toggle value="{{ extra_detail }}" label="Extra detail" footer="Weekday above the date, today's low and high under the weather, distance under the steps"/>
     {{/if}}
     <div class="open-source">

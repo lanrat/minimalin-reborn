@@ -152,6 +152,19 @@
        }
      }
      data.defaults = defaults;
+     // Settings the watch understands: the page shows only those options, so a
+     // setting added here isn't offered to watchfaces that would ignore it.
+     // Versions up to 2.12 don't send the list, and support exactly these.
+     // config.version (the watchface version) also arrives, from 2.13 on; it
+     // isn't used yet.
+     var LEGACY_SUPPORTED = ['minute_hand_color', 'hour_hand_color', 'background_color', 'time_color',
+       'info_color', 'date_displayed', 'health_enabled', 'weather_enabled', 'bluetooth_icon',
+       'battery_displayed_at', 'temperature_unit', 'refresh_rate', 'rainbow_mode', 'vibrate_on_the_hour',
+       'military_time', 'quiet_time_visible', 'extra_detail', 'distance_unit'];
+     data.supports = {};
+     (Array.isArray(config.supported) ? config.supported : LEGACY_SUPPORTED).forEach(function(key){
+       data.supports[key] = true;
+     });
      data.bw = watch.bw;
      data.round = watch.round;
      data.highDpi = watch.highDpi;

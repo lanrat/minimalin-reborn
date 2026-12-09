@@ -5,7 +5,7 @@ var fs = require('fs'), vm = require('vm'), assert = require('assert');
 var src = fs.readFileSync(process.argv[2], 'utf8');
 function eq(a, b) { assert.strictEqual(JSON.stringify(a), JSON.stringify(b)); }
 function run(opts) {
-  var sent = [], listeners = {}, xhrs = [], timers = [], store = Object.assign({}, opts.store || {});
+  var sent = [], listeners = {}, xhrs = [], timers = [], opened = [], store = Object.assign({}, opts.store || {});
   var ctx = {
     console: console, JSON: JSON, Math: Math, isNaN: isNaN, Error: Error, Object: Object, Array: Array,
     setTimeout: function(fn) { timers.push(fn); },
@@ -14,15 +14,15 @@ function run(opts) {
       addEventListener: function(n, f) { (listeners[n] = listeners[n] || []).push(f); },
       sendAppMessage: function(d, ok, fail) { sent.push(d); (opts.nack && opts.nack(d, sent) ? fail : ok)({}); },
       getActiveWatchInfo: function() { return { platform: 'basalt' }; },
-      openURL: function() {}
+      openURL: function(u) { opened.push(u); }
     },
     XMLHttpRequest: function() { var x = this; xhrs.push(x); x.open = function(m, u) { x.url = u; }; x.send = function() { opts.respond(x); }; }
   };
-  ctx.window = ctx; ctx.window.navigator = { geolocation: { getCurrentPosition: function(ok, err, o) { ctx.locOpts = o; opts.geo(ok, err); } } };
+  ctx.window = ctx; if (opts.version) ctx.APP_VERSION = opts.version; ctx.window.navigator = { geolocation: { getCurrentPosition: function(ok, err, o) { ctx.locOpts = o; opts.geo(ok, err); } } };
   vm.runInNewContext(src, ctx);
   listeners.appmessage.forEach(function(f) { f({ payload: { AppKeyWeatherRequest: 1 } }); });
   while (timers.length) timers.shift()();
-  return { sent: sent, xhrs: xhrs, store: store, ctx: ctx, listeners: listeners };
+  return { sent: sent, xhrs: xhrs, store: store, ctx: ctx, listeners: listeners, opened: opened };
 }
 var OK = function(x) { x.readyState = 4; x.status = 200; x.responseText = JSON.stringify({ current: { temperature_2m: 20.6, weather_code: 61, is_day: 0 }, daily: { temperature_2m_max: [24.4], temperature_2m_min: [10.5] } }); x.onload(); };
 var here = function(ok) { ok({ coords: { latitude: 1.5, longitude: 2.5 } }); };
@@ -66,3 +66,34 @@ r = run({ geo: here, respond: OK, nack: function(d, sent) { return d.AppKeyJsRea
 var before = r.sent.length; r.listeners.ready.forEach(function(f) { f({}); });
 assert.ok(r.sent.slice(before).some(function(d) { return d.AppKeyJsReady; }));
 console.log('ok: ready message is sent through the retrying sender');
+
+// The settings page is told what this version supports, and its version.
+var SAVED = JSON.stringify({ selected_theme: 2, military_time: true });
+r = run({ geo: here, respond: OK, version: '2.13.0', store: { config: SAVED } });
+r.listeners.showConfiguration.forEach(function(f) { f(); });
+var params = JSON.parse(decodeURIComponent(r.opened[0].split('?config=')[1]));
+eq(params.supported, ['minute_hand_color', 'hour_hand_color', 'background_color', 'time_color', 'info_color',
+  'date_displayed', 'health_enabled', 'weather_enabled', 'bluetooth_icon', 'battery_displayed_at',
+  'temperature_unit', 'refresh_rate', 'rainbow_mode', 'vibrate_on_the_hour', 'military_time',
+  'quiet_time_visible', 'extra_detail', 'distance_unit']);
+assert.strictEqual(params.version, '2.13.0');
+assert.strictEqual(params.platform, 'basalt');
+assert.strictEqual(params.military_time, true);
+assert.strictEqual(r.store.config, SAVED);
+console.log('ok: settings page gets the saved config, platform, supported settings and version');
+
+r = run({ geo: here, respond: OK });
+r.listeners.showConfiguration.forEach(function(f) { f(); });
+params = JSON.parse(decodeURIComponent(r.opened[0].split('?config=')[1]));
+assert.ok(!('version' in params));
+console.log('ok: no version is sent when the build did not set one');
+
+// What the page sends back is stored, and every supported setting is forwarded.
+r = run({ geo: here, respond: OK });
+var before = r.sent.length;
+r.listeners.webviewclosed.forEach(function(f) { f({ response: encodeURIComponent(JSON.stringify({ military_time: true, refresh_rate: 40 })) }); });
+var msg = r.sent[before];
+assert.strictEqual(msg.AppKeyConfig, 1); assert.strictEqual(msg.AppKeyMilitaryTime, true); assert.strictEqual(msg.AppKeyRefreshRate, 40);
+assert.ok('AppKeyDistanceUnit' in msg);
+eq(JSON.parse(r.store.config), { military_time: true, refresh_rate: 40 });
+console.log('ok: saved settings are stored and forwarded to the watch');

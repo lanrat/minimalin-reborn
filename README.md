@@ -60,6 +60,23 @@ set-version`) has created `package.json` at least once.
 
 `make test` runs the host-side unit tests (needs `libcmocka-dev`).
 
+### Settings page
+
+The settings page lives in `docs/` and is served by GitHub Pages straight from
+`main`, so a change there reaches everyone as soon as it merges, ahead of any
+watchface release. To keep it working for older watchfaces, the watchface's JS
+tells the page which settings it understands (`SETTINGS` in `src/pkjs/app.js`),
+and the page shows only those options. To add a setting:
+
+1. Add it to `SETTINGS` in `src/pkjs/app.js` (and `package.template.json`'s
+   `messageKeys`, and the watch's C code).
+2. Wrap its option in `docs/template/ConfigView.html` in
+   `{{#if supports.your_setting }}`, so watchfaces without it don't offer it.
+
+Watchfaces up to 2.12 don't send the list; the page treats them as supporting
+the settings in `LEGACY_SUPPORTED` in `docs/index.html`. From 2.13 the JS also
+sends the watchface version (`version`), which the page doesn't use yet.
+
 ### SDK version
 
 Every build uses the pebble-tool and Pebble SDK versions pinned in

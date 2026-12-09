@@ -24,11 +24,14 @@ set-version:
 	@sed 's/"version": "[^"]*"/"version": "$(GIT_VERSION)"/' package.template.json > package.json
 	@echo "Version: $(GIT_VERSION)"
 
+# build_config.js also carries the version, which the JS passes to the settings
+# page: the watch's C code can't read its own version, but the JS ships in the
+# same PBW, so the two always match.
 build-config-release:
-	@echo "window.DEBUG = false;" > src/pkjs/build_config.js
+	@printf 'window.DEBUG = false;\nwindow.APP_VERSION = "%s";\n' "$(GIT_VERSION)" > src/pkjs/build_config.js
 
 build-config-debug:
-	@echo "window.DEBUG = true;" > src/pkjs/build_config.js
+	@printf 'window.DEBUG = true;\nwindow.APP_VERSION = "%s";\n' "$(GIT_VERSION)" > src/pkjs/build_config.js
 
 config:
 	pebble emu-app-config --emulator $(PEBBLE_EMULATOR)

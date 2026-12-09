@@ -1,4 +1,4 @@
-// DEBUG is set in build_config.js (generated at build time)
+// DEBUG and APP_VERSION are set in build_config.js (generated at build time)
 
 function debug() {
   if (!window.DEBUG) return;
@@ -185,11 +185,40 @@ Pebble.addEventListener('ready', function (e) {
 });
 
 
+// The settings this version understands: settings page key -> message key.
+// The settings page is told these keys and shows only those options, so it can
+// add settings without offering them to watches that would ignore them.
+var SETTINGS = {
+  minute_hand_color: 'AppKeyMinuteHandColor',
+  hour_hand_color: 'AppKeyHourHandColor',
+  background_color: 'AppKeyBackgroundColor',
+  time_color: 'AppKeyTimeColor',
+  info_color: 'AppKeyInfoColor',
+  date_displayed: 'AppKeyDateDisplayed',
+  health_enabled: 'AppKeyHealthEnabled',
+  weather_enabled: 'AppKeyWeatherEnabled',
+  bluetooth_icon: 'AppKeyBluetoothIcon',
+  battery_displayed_at: 'AppKeyBatteryDisplayedAt',
+  temperature_unit: 'AppKeyTemperatureUnit',
+  refresh_rate: 'AppKeyRefreshRate',
+  rainbow_mode: 'AppKeyRainbowMode',
+  vibrate_on_the_hour: 'AppKeyVibrateOnTheHour',
+  military_time: 'AppKeyMilitaryTime',
+  quiet_time_visible: 'AppKeyQuietTimeVisible',
+  extra_detail: 'AppKeyExtraDetail',
+  distance_unit: 'AppKeyDistanceUnit'
+};
+
 Pebble.addEventListener('showConfiguration', function() {
   var URL = 'https://lanrat.github.io/minimalin-reborn/';
   var config = Config('config');
   var params = config.load();
   params.platform = Pebble.getActiveWatchInfo().platform;
+  params.supported = Object.keys(SETTINGS);
+  // Not used by the page yet; sent so it can be if ever needed.
+  if (typeof window.APP_VERSION === 'string') {
+    params.version = window.APP_VERSION;
+  }
   var query = '?config=' + encodeURIComponent(JSON.stringify(params));
   Pebble.openURL(URL + query);
 });
@@ -199,30 +228,10 @@ Pebble.addEventListener('webviewclosed', function(e) {
     var config = Config('config');
     var configData = JSON.parse(decodeURIComponent(e.response));
     config.store(configData);
-    var mapping = {
-      minute_hand_color: 'AppKeyMinuteHandColor',
-      hour_hand_color: 'AppKeyHourHandColor',
-      background_color: 'AppKeyBackgroundColor',
-      time_color: 'AppKeyTimeColor',
-      info_color: 'AppKeyInfoColor',
-      date_displayed: 'AppKeyDateDisplayed',
-      health_enabled: 'AppKeyHealthEnabled',
-      weather_enabled: 'AppKeyWeatherEnabled',
-      bluetooth_icon: 'AppKeyBluetoothIcon',
-      battery_displayed_at: 'AppKeyBatteryDisplayedAt',
-      temperature_unit: 'AppKeyTemperatureUnit',
-      refresh_rate: 'AppKeyRefreshRate',
-      rainbow_mode: 'AppKeyRainbowMode',
-      vibrate_on_the_hour: 'AppKeyVibrateOnTheHour',
-      military_time: 'AppKeyMilitaryTime',
-      quiet_time_visible: 'AppKeyQuietTimeVisible',
-      extra_detail: 'AppKeyExtraDetail',
-      distance_unit: 'AppKeyDistanceUnit'
-    };
     var dict = { AppKeyConfig: 1 };
-    for(var key in mapping){
-      if (mapping.hasOwnProperty(key)) {
-        dict[mapping[key]] = configData[key];
+    for(var key in SETTINGS){
+      if (SETTINGS.hasOwnProperty(key)) {
+        dict[SETTINGS[key]] = configData[key];
       }
     }
     dict['AppKeyConfig'] = 1;
