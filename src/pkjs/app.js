@@ -29,11 +29,40 @@ var Config = function(name){
   }
 };
 
+// Send an AppMessage, retrying a few times when the watch NACKs it (busy, or
+// mid-launch). A dropped weather reply or ready message otherwise just vanished.
+var SEND_RETRIES = 3;
+var SEND_RETRY_DELAY = 2000;
+var send = function(dict, retriesLeft) {
+  if (retriesLeft === undefined) retriesLeft = SEND_RETRIES;
+  Pebble.sendAppMessage(dict, function() {}, function(e) {
+    if (retriesLeft > 0) {
+      debug('sendAppMessage NACK, retrying:', dict);
+      setTimeout(function() { send(dict, retriesLeft - 1); }, SEND_RETRY_DELAY);
+    } else {
+      debug('sendAppMessage failed, giving up:', dict);
+    }
+  });
+};
+
 var Weather = function(pebble){
   var BASE_URL = 'https://api.open-meteo.com/v1/forecast';
+  // A coarse fix is plenty for weather and comes back much faster, especially
+  // with the phone app in the background. 5s used to be the timeout, which a
+  // cold fix often missed, and a miss meant no weather at all.
   var LOCATION_OPTS = {
-    'timeout': 5000,
+    'enableHighAccuracy': false,
+    'timeout': 30000,
     'maximumAge': 30 * 60 * 1000
+  };
+  var REQUEST_TIMEOUT = 20000;
+  // The last position that worked, used when a fresh one can't be had (no
+  // background location permission, no fix indoors). Weather for where you
+  // last were beats a blank.
+  var LAST_LOCATION_KEY = 'last_location';
+
+  var sendFailed = function() {
+    send({ 'AppKeyWeatherFailed': 1 });
   };
 
   // Map WMO weather code + is_day to icon charCode for custom font
@@ -54,6 +83,25 @@ var Weather = function(pebble){
     return char.charCodeAt(0);
   };
 
+  var parseWeather = function(responseText) {
+    var response = JSON.parse(responseText);
+    var temperature = Math.round(response.current.temperature_2m);
+    var icon = wmoToIcon(response.current.weather_code, response.current.is_day);
+    if (isNaN(temperature)) throw new Error('no current temperature');
+    var data = {
+      'AppKeyWeatherIcon': icon,
+      'AppKeyWeatherTemperature': temperature
+    };
+    var daily = response.daily;
+    if (daily && daily.temperature_2m_max && daily.temperature_2m_max.length &&
+        daily.temperature_2m_min && daily.temperature_2m_min.length) {
+      // Sent as a pair; the watch only shows the range when it has both.
+      data['AppKeyWeatherHigh'] = Math.round(daily.temperature_2m_max[0]);
+      data['AppKeyWeatherLow'] = Math.round(daily.temperature_2m_min[0]);
+    }
+    return data;
+  };
+
   var fetchWeather = function(latitude, longitude) {
     var req = new XMLHttpRequest();
     // timezone=auto so the daily high/low cover the local day, not a UTC one.
@@ -62,49 +110,62 @@ var Weather = function(pebble){
       '&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto';
     debug('fetchWeather requesting:', url);
     req.open('GET', url, true);
+    req.timeout = REQUEST_TIMEOUT;
     req.onload = function () {
       debug('fetchWeather onload, readyState:', req.readyState, 'status:', req.status);
-      if (req.readyState === 4) {
-        if (req.status === 200) {
-          var response = JSON.parse(req.responseText);
-          var temperature = Math.round(response.current.temperature_2m);
-          var icon = wmoToIcon(response.current.weather_code, response.current.is_day);
-          var data = {
-            'AppKeyWeatherIcon': icon,
-            'AppKeyWeatherTemperature': temperature
-          };
-          var daily = response.daily;
-          if (daily && daily.temperature_2m_max && daily.temperature_2m_max.length &&
-              daily.temperature_2m_min && daily.temperature_2m_min.length) {
-            // Sent as a pair; the watch only shows the range when it has both.
-            data['AppKeyWeatherHigh'] = Math.round(daily.temperature_2m_max[0]);
-            data['AppKeyWeatherLow'] = Math.round(daily.temperature_2m_min[0]);
-          }
-          debug('fetchWeather success, sending:', data);
-          Pebble.sendAppMessage(data);
-        } else {
-          debug('fetchWeather error, status:', req.status, 'response:', req.responseText);
-          Pebble.sendAppMessage({ 'AppKeyWeatherFailed': 1 });
-        }
+      if (req.readyState !== 4) return;
+      if (req.status !== 200) {
+        // 429 here is Open-Meteo's rate limit (per IP, so shared with everyone
+        // behind the same carrier NAT).
+        debug('fetchWeather error, status:', req.status, 'response:', req.responseText);
+        sendFailed();
+        return;
       }
+      var data;
+      try {
+        data = parseWeather(req.responseText);
+      } catch (e) {
+        debug('fetchWeather bad response:', e.message, req.responseText);
+        sendFailed();
+        return;
+      }
+      debug('fetchWeather success, sending:', data);
+      send(data);
     };
     req.onerror = function() {
       debug('fetchWeather network error:', req.status, req.statusText);
-      Pebble.sendAppMessage({ 'AppKeyWeatherFailed': 1 });
+      sendFailed();
+    };
+    req.ontimeout = function() {
+      debug('fetchWeather timed out');
+      sendFailed();
     };
     req.send(null);
   };
 
   var locationSuccess = function(pos) {
     debug('locationSuccess:', pos.coords.latitude, pos.coords.longitude);
+    try {
+      localStorage.setItem(LAST_LOCATION_KEY, JSON.stringify({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude
+      }));
+    } catch (e) {}
     fetchWeather(pos.coords.latitude, pos.coords.longitude);
   };
 
   var locationError = function(err) {
     debug('locationError:', err.code, err.message);
-    pebble.sendAppMessage({
-      'AppKeyWeatherFailed': 0
-    });
+    var last = null;
+    try {
+      last = JSON.parse(localStorage.getItem(LAST_LOCATION_KEY));
+    } catch (e) {}
+    if (last && typeof last.latitude === 'number' && typeof last.longitude === 'number') {
+      debug('Using last known location:', last.latitude, last.longitude);
+      fetchWeather(last.latitude, last.longitude);
+    } else {
+      sendFailed();
+    }
   };
 
   pebble.addEventListener('appmessage', function (e) {
@@ -120,8 +181,7 @@ var Weather = function(pebble){
 
 Pebble.addEventListener('ready', function (e) {
   debug('JS ready');
-  var data = { 'AppKeyJsReady': 1 };
-  Pebble.sendAppMessage(data);
+  send({ 'AppKeyJsReady': 1 });
 });
 
 
@@ -166,6 +226,6 @@ Pebble.addEventListener('webviewclosed', function(e) {
       }
     }
     dict['AppKeyConfig'] = 1;
-    Pebble.sendAppMessage(dict, function() {}, function() {});
+    send(dict);
   }
 });
