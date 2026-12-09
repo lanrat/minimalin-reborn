@@ -1,0 +1,81 @@
+name: Check toolchain versions
+
+# Once a week, compare the pinned pebble-tool and Pebble SDK
+# (scripts/pebble-versions.env) with the newest releases, and open an issue,
+# or update the open one, when there is something to bump. It only opens an
+# issue, never a PR: a PR opened with the workflow's own token would not run CI.
+on:
+  schedule:
+    - cron: '17 14 * * 1'  # Mondays, 14:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Compare with the latest releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source scripts/pebble-versions.env
+
+          # Version strings come from outside services, so accept only plain
+          # dotted numbers before they go anywhere near the issue.
+          valid() { [[ "$1" =~ ^[0-9]+(\.[0-9]+)*$ ]]; }
+          # True when $1 is a newer version than $2.
+          newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+
+          latest_tool="$(curl -fsS https://pypi.org/pypi/pebble-tool/json | jq -r '.info.version')"
+          # The same list `pebble sdk list` reads, for anonymous users: the
+          # production track.
+          latest_sdk="$(curl -fsS https://dash.repebble.com/api/sdk/list | jq -r '
+            [.releases[] | select(.status == "available") | .version
+             | select(test("^[0-9]+(\\.[0-9]+)*$"))]
+            | sort_by(split(".") | map(tonumber)) | last // empty')"
+          valid "$latest_tool" || { echo "Unexpected pebble-tool version: $latest_tool" >&2; exit 1; }
+          valid "$latest_sdk" || { echo "Unexpected SDK version: $latest_sdk" >&2; exit 1; }
+          echo "pebble-tool: pinned $PEBBLE_TOOL_VERSION, latest $latest_tool"
+          echo "Pebble SDK:  pinned $PEBBLE_SDK_VERSION, latest $latest_sdk"
+
+          updates=()
+          if newer "$latest_tool" "$PEBBLE_TOOL_VERSION"; then
+            updates+=("- pebble-tool: $PEBBLE_TOOL_VERSION → $latest_tool ([PyPI](https://pypi.org/project/pebble-tool/$latest_tool/))")
+          fi
+          if newer "$latest_sdk" "$PEBBLE_SDK_VERSION"; then
+            updates+=("- Pebble SDK: $PEBBLE_SDK_VERSION → $latest_sdk")
+          fi
+          if [ ${#updates[@]} -eq 0 ]; then
+            echo "Up to date."
+            exit 0
+          fi
+
+          prefix="Pebble toolchain update available"
+          title="$prefix: pebble-tool $latest_tool, SDK $latest_sdk"
+          {
+            echo "Newer versions than the ones pinned in \`scripts/pebble-versions.env\`:"
+            echo
+            printf '%s\n' "${updates[@]}"
+            echo
+            echo "To update: install them locally (\`scripts/install-pebble.sh\` after editing the file), run \`make test\` and \`make\`, try the build on a watch, then open a PR with the bump. CI will build it with the new versions."
+            echo
+            echo "_Opened by the check-versions workflow; it updates this issue while it is open._"
+          } > body.md
+
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$prefix\" in:title" --json number,title \
+            --jq "[.[] | select(.title | startswith(\"$prefix\"))][0].number // empty")"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file body.md
+            echo "Updated issue #$existing"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file body.md
+          fi

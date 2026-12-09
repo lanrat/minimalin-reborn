@@ -1,0 +1,66 @@
+name: CI
+
+# Build and test every pull request, and main after each merge. Publishing
+# stays in release.yml, which only runs for tags.
+#
+# This workflow builds code from pull requests, including ones from forks, so
+# it is kept to what that needs:
+# - pull_request, never pull_request_target: a fork's PR gets no secrets and a
+#   read-only token, and runs in the context of the PR, not of main.
+# - It uses no secrets at all.
+# - The token can only read the repository.
+# - checkout does not store the token in .git/config, where the PR's own build
+#   scripts could read it.
+# - No dependency cache, so a PR cannot plant anything that a later run on main
+#   would restore.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A new push to the same PR supersedes the run still going for the last one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Install Pebble SDK
+        run: scripts/install-pebble.sh
+
+      - name: Run unit tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libcmocka-dev
+          make test
+
+      # Without the tags of a full clone, the build is versioned 0.0.0, which
+      # marks a PR build as a development build.
+      - name: Build watchface
+        env:
+          PYTHONWARNINGS: ignore::SyntaxWarning
+        run: make
+
+      # So a PR can be tried on a watch without building it locally.
+      - name: Upload PBW
+        uses: actions/upload-artifact@v7
+        with:
+          name: minimalin-reborn-${{ github.event.pull_request.number && format('pr{0}', github.event.pull_request.number) || github.sha }}
+          path: build/*.pbw
+          retention-days: 14

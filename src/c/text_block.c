@@ -1,8 +1,34 @@
 #include <pebble.h>
 #include "text_block.h"
 #include "geometry.h"
+#include "dim_color.h"
 
 // #define DEBUG 1
+
+// Dimmed text is drawn in a color between the text and the background when the
+// palette has one (white on black becomes dark gray). Often it doesn't: the
+// default info color is already the darkest gray above black, and the B&W
+// platforms have no grays at all. Then dim_rect knocks out every other pixel of
+// the text instead, which works on any colors.
+static bool dimmer_color(const GColor color, const GColor background, GColor * out){
+#ifdef PBL_COLOR
+  return dim_color_argb8(color.argb, background.argb, &out->argb);
+#else
+  return false;
+#endif
+}
+
+// Knock out every other pixel of the rect in the background color, so whatever
+// was drawn there reads at about half strength. The pattern is anchored to the
+// screen (the layer fills it), so it doesn't shift as the block moves.
+static void dim_rect(GContext * ctx, const GRect rect, const GColor background){
+  graphics_context_set_stroke_color(ctx, background);
+  for(int y = rect.origin.y; y < rect.origin.y + rect.size.h; y++){
+    for(int x = rect.origin.x + ((rect.origin.x + y) & 1); x < rect.origin.x + rect.size.w; x += 2){
+      graphics_draw_pixel(ctx, GPoint(x, y));
+    }
+  }
+}
 
 static void text_block_update_proc(struct Layer *layer, GContext *ctx){
   TextBlock * text_block = * (TextBlock**) layer_get_data(layer);
@@ -22,8 +48,13 @@ static void text_block_update_proc(struct Layer *layer, GContext *ctx){
     const int sub_height = text_block_sub_height(text_block);
     frame.origin.y += text_block->sub_above ? sub_height / 2 : -sub_height / 2;
 #endif
-    graphics_context_set_text_color(ctx, text_block->color);
+    GColor color = text_block->color;
+    const bool checkerboard = text_block->dimmed && !dimmer_color(color, text_block->dim_background, &color);
+    graphics_context_set_text_color(ctx, color);
     graphics_draw_text(ctx, text_block->text, text_block->font, frame, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+    if(checkerboard){
+      dim_rect(ctx, frame, text_block->dim_background);
+    }
 #ifdef HIGH_DPI_INFO
     if(sub_height > 0){
       const int sub_y = text_block->sub_above
@@ -33,8 +64,13 @@ static void text_block_update_proc(struct Layer *layer, GContext *ctx){
                                     sub_y,
                                     frame.size.w,
                                     sub_height + SUB_TEXT_SLACK);
-      graphics_context_set_text_color(ctx, text_block->sub_color);
+      GColor sub_color = text_block->sub_color;
+      const bool sub_checkerboard = text_block->dimmed && !dimmer_color(sub_color, text_block->dim_background, &sub_color);
+      graphics_context_set_text_color(ctx, sub_color);
       graphics_draw_text(ctx, text_block->sub_text, text_block->sub_font, sub_frame, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+      if(sub_checkerboard){
+        dim_rect(ctx, sub_frame, text_block->dim_background);
+      }
     }
 #endif
   }
@@ -80,6 +116,12 @@ void text_block_set_text(TextBlock * text_block, const char * text, const GColor
   strncpy(text_block->text, text, sizeof(text_block->text) - 1);
   text_block->text[sizeof(text_block->text) - 1] = '\0';
   text_block->color = color;
+  text_block_mark_dirty(text_block);
+}
+
+void text_block_set_dimmed(TextBlock * text_block, const bool dimmed, const GColor background){
+  text_block->dimmed = dimmed;
+  text_block->dim_background = background;
   text_block_mark_dirty(text_block);
 }
 

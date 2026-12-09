@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 
-typedef enum { false, true } bool;
+#include <stdbool.h>
 // Values as in the SDK's pebble.h: every status code is negative.
 typedef enum { E_ERROR = -1, E_INTERNAL = -3, E_DOES_NOT_EXIST = -9 } StatusCode;
 
