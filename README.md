@@ -58,6 +58,15 @@ make debug   # same, with JS debug logging
 Running `pebble build` on a fresh clone fails until `make build` (or `make
 set-version`) has created `package.json` at least once.
 
+`make test` runs the host-side unit tests (needs `libcmocka-dev`).
+
+### SDK version
+
+The release workflow and the devcontainer pin pebble-tool and the Pebble SDK
+(`PEBBLE_TOOL_VERSION` and `PEBBLE_SDK_VERSION` in
+`.github/workflows/release.yml`). To move to a newer one, check `pebble sdk list`,
+build and test locally with it, then bump both places together.
+
 ### Creating a Release
 
 To create a new tagged GitHub release:
