@@ -38,7 +38,20 @@
        }
      }
      var config = queryJSON('config', {});
-     var bw = config.platform == 'aplite' || config.platform == 'diorite';
+     // What each watch can show. Everything platform-specific on the page
+     // reads these rather than naming platforms, so a new watch is one line
+     // here. An unknown platform gets a rectangular color screen.
+     var PLATFORMS = {
+       aplite:  { bw: true,  round: false, highDpi: false, health: false },
+       basalt:  { bw: false, round: false, highDpi: false, health: true  },
+       chalk:   { bw: false, round: true,  highDpi: false, health: true  },
+       diorite: { bw: true,  round: false, highDpi: false, health: true  },
+       emery:   { bw: false, round: false, highDpi: true,  health: true  },
+       flint:   { bw: true,  round: false, highDpi: false, health: true  },
+       gabbro:  { bw: false, round: true,  highDpi: true,  health: true  }
+     };
+     var watch = PLATFORMS[config.platform] || PLATFORMS.basalt;
+     var bw = watch.bw;
      var defaultsThemes;
      if(bw){
        defaultsThemes = [
@@ -56,7 +69,7 @@
            hour_hand_color:  0x000000,
            background_color: 0xFFFFFF,
            time_color: 0x000000,
-           info_color: 0x00000
+           info_color: 0x000000
          }
        ];
      }else{
@@ -115,7 +128,15 @@
        distance_unit: 0,
        selected_theme: 0,
        themes: defaultsThemes
-     }
+     };
+     // The first theme's colors are also the fallback for any color a saved
+     // config is missing. Without them the page failed to load: the B&W themes
+     // never set rainbow_mode, and the phone keeps one saved config per
+     // watchface, not per watch.
+     defaults.rainbow_mode = false;
+     ['minute_hand_color', 'hour_hand_color', 'background_color', 'time_color', 'info_color'].forEach(function(key){
+       defaults[key] = defaultsThemes[0][key];
+     });
      var data = JSON.parse(JSON.stringify(defaults));
      for(var key in config){
        if(config.hasOwnProperty(key)){
@@ -131,6 +152,10 @@
        }
      }
      data.defaults = defaults;
+     data.bw = watch.bw;
+     data.round = watch.round;
+     data.highDpi = watch.highDpi;
+     data.health = watch.health;
      Ractive.load('template/ConfigView.html').then(function(ConfigView) {
        new ConfigView({
          el: 'body',

@@ -8,7 +8,7 @@
   <div id="preview">
     <svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px"
     viewBox="0 0 355 355" enable-background="new 0 0 355 355" xml:space="preserve">
-    {{#if platform !== 'chalk' }}
+    {{#if !round }}
     <g>
       <rect fill="{{ backgroundColor }}" x="33.635" y="11.156" width="287.73" height="335.685"/>
       <g fill="{{ timeColor }}">
@@ -40,7 +40,7 @@
       {{/if}}
       <text x="255" y="{{ extraDetail ? 204 : 195.5 }}" text-anchor="middle" fill="{{ infoColor }}" style="font-family:'Nupe-CondensedRegular'; font-size:42;">31</text>
       {{/if}}
-      {{#if platform != 'aplite' && health_enabled}}
+      {{#if health && health_enabled}}
       <text x="177" y="{{ extraDetail ? 243 : 250 }}" text-anchor="middle" fill="{{ infoColor }}" style="font-family:'Nupe-CondensedRegular'; font-size:42;">y8.5k</text>
       {{#if extraDetail}}
       <text x="177" y="268" text-anchor="middle" fill="{{ infoColor }}" style="font-family:sans-serif; font-size:20;">{{ distance_unit == 1 ? '3.9 mi' : '6.3 km' }}</text>
@@ -104,7 +104,7 @@
     <ItemColor color="{{ time_color }}" label="Numbers and ticks color"/>
     <ItemColor color="{{ background_color }}" label="Background color"/>
     {{/if}}
-    <Toggle label="Vibrate every full hour" value="{{ vibrate_on_the_hour }}" footer="{{ platform === 'aplite' ? '' : 'Off during sleep tracked with Pebble Health' }}" />
+    <Toggle label="Vibrate every full hour" value="{{ vibrate_on_the_hour }}" footer="{{ health ? 'Off during Quiet Time, and during sleep when Steps is on' : 'Off during Quiet Time' }}" />
     <Toggle label="24h format" value="{{ military_time }}"/>
     <div class="section">
       <div>Complications</div>
@@ -116,11 +116,11 @@
     <Toggle value="{{ weather_enabled }}" label="Weather"/>
     {{#if weather_enabled}}
     <div slide-in-out>
-      <Tabs source="{{ temparetureUnitSource }}" value="{{ temperature_unit }}" header="Temperature unit"/>
+      <Tabs source="{{ temperatureUnitSource }}" value="{{ temperature_unit }}" header="Temperature unit"/>
       <Tabs source="{{ refreshRateSource }}" value="{{ refresh_rate }}" header="Refresh rate"/>
     </div>
     {{/if}}
-    {{#if platform != 'aplite'}}
+    {{#if health}}
     <Toggle value="{{ health_enabled }}" label="Steps (requires Pebble Health)"/>
     {{#if health_enabled && extraDetail}}
     <div slide-in-out>
@@ -411,6 +411,29 @@
 </style>
 
 <script>
+ // The phone opens this page with no return_to and expects pebblejs://close#;
+ // pebble-tool's emulator passes http://localhost:<port>/close?. Anything
+ // else is refused: APPLY navigates to it, so a crafted link could otherwise
+ // send javascript: and run script on this site.
+ var safeReturnTo = function(){
+   var returnTo = query('return_to', 'pebblejs://close#');
+   if(/^pebblejs:\/\//.test(returnTo) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(returnTo)){
+     return returnTo;
+   }
+   return 'pebblejs://close#';
+ };
+
+ // 0xRRGGBB as a CSS color. Anything that isn't a number (a hand-edited link,
+ // a corrupt saved config) shows as black instead of breaking the page.
+ var cssColor = function(value){
+   var n = Number(value);
+   if(!isFinite(n)){
+     n = 0;
+   }
+   var hex = (n & 0xFFFFFF).toString(16);
+   return '#' + '000000'.slice(hex.length) + hex;
+ };
+
  component.exports = {
    computed: {
      bluetoothSource: function(){
@@ -432,7 +455,7 @@
          { label: "Miles", value: 1 }
        ];
      },
-     temparetureUnitSource: function(){
+     temperatureUnitSource: function(){
        return [
          { label: "Celsius", value: 0 },
          { label: "Fahrenheit", value: 1 }
@@ -490,21 +513,12 @@
        });
        return themeSource;
      },
-     bw: function(){
-      var platform = this.get("platform");
-      return platform === "aplite" || platform === "diorite";
-     },
-     highDpi: function(){
-      var platform = this.get("platform");
-      return platform === "emery" || platform === "gabbro";
-     },
      extraDetail: function(){
       return this.get("highDpi") && this.get("extra_detail");
      }
    },
    color: function(value){
-     var hex = value.toString(16);
-     return '#' + new Array(6 - hex.length + 1).join('0') + hex;
+     return cssColor(value);
    },
    currentTheme: function(){
      return this.get('themes')[this.get('selected_theme')] || null;
@@ -609,8 +623,7 @@
          distance_unit: this.get('distance_unit'),
          themes: this.get('themes')
        };
-       var returnTo = query('return_to', 'pebblejs://close#');
-       document.location = returnTo + encodeURIComponent(JSON.stringify(response_data));
+       document.location = safeReturnTo() + encodeURIComponent(JSON.stringify(response_data));
      });
      var ractive = this;
      window.addEventListener("hashchange", function(){
