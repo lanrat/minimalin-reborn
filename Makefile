@@ -71,7 +71,7 @@ wipe:
 # the phone-side weather JS (needs node).
 test:
 	mkdir -p build/test
-	$(CC) -std=c99 -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable -Wno-missing-braces -I test -I src/c \
+	$(CC) -std=c99 -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable -Wno-missing-braces -Wno-deprecated-declarations -I test -I src/c \
 		-Wl,--wrap=persist_read_data,--wrap=persist_write_data,--wrap=GColorFromHEX \
 		test/config_test.c src/c/config.c -lcmocka -o build/test/config_test
 	./build/test/config_test
