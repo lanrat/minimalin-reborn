@@ -16,6 +16,7 @@ Usage: scripts/banner.py [--out FILE]
 import argparse
 import glob
 import os
+import re
 import sys
 
 from PIL import Image
@@ -50,13 +51,47 @@ WATCHES = [
 ]
 
 
+def pebble_sdk_dir():
+    """Where pebble-tool keeps its SDKs, found the way pebble-tool finds it
+    (get_persist_dir): on macOS its Application Support folder; elsewhere
+    ~/.pebble-sdk if an older install created it, otherwise the XDG data dir."""
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Pebble SDK")
+    legacy = os.path.expanduser("~/.pebble-sdk")
+    if os.path.exists(legacy):
+        return legacy
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(data_home, "pebble-sdk")
+
+
+def pinned_sdk_version():
+    """The SDK version the builds are pinned to (scripts/pebble-versions.env)."""
+    try:
+        with open(os.path.join(REPO, "scripts", "pebble-versions.env")) as f:
+            match = re.search(r"^PEBBLE_SDK_VERSION=(\S+)", f.read(), re.MULTILINE)
+    except OSError:
+        return None
+    return match.group(1) if match else None
+
+
+def version_key(version):
+    """Sort key comparing versions as numbers, so 4.44 is newer than 4.9.169."""
+    return [int(part) if part.isdigit() else -1 for part in version.split(".")]
+
+
 def decorations_dir():
-    """Newest SDK's QEMU decorations, which is where the watch bodies live."""
-    candidates = sorted(glob.glob(os.path.expanduser(
-        "~/.pebble-sdk/SDKs/*/toolchain/share/qemu/pebble-decorations")))
-    if not candidates:
-        sys.exit("no pebble-decorations found; install a Pebble SDK first")
-    return candidates[-1]
+    """QEMU decorations, which is where the watch bodies live: from the pinned
+    SDK if it is installed, otherwise from the newest one."""
+    sdks = os.path.join(pebble_sdk_dir(), "SDKs")
+    found = {}
+    for path in glob.glob(os.path.join(sdks, "*", "toolchain", "share", "qemu", "pebble-decorations")):
+        found[os.path.relpath(path, sdks).split(os.sep)[0]] = path
+    if not found:
+        sys.exit(f"no pebble-decorations under {sdks}; install a Pebble SDK first (scripts/install-pebble.sh)")
+    pinned = pinned_sdk_version()
+    if pinned in found:
+        return found[pinned]
+    return found[max(found, key=version_key)]
 
 
 def screen_hole(frame):

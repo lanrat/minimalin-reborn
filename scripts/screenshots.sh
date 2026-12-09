@@ -63,6 +63,19 @@ function is_dense(){
   return 1
 }
 
+# Where pebble-tool keeps SDKs and emulator state, found the way pebble-tool
+# finds it (get_persist_dir): on macOS its Application Support folder; elsewhere
+# ~/.pebble-sdk if an older install created it, otherwise the XDG data dir.
+function pebble_sdk_dir(){
+  if [[ "$(uname)" == Darwin ]]; then
+    echo "$HOME/Library/Application Support/Pebble SDK"
+  elif [[ -e "$HOME/.pebble-sdk" ]]; then
+    echo "$HOME/.pebble-sdk"
+  else
+    echo "${XDG_DATA_HOME:-$HOME/.local/share}/pebble-sdk"
+  fi
+}
+
 function stop_emulator(){
   pebble kill --force >/dev/null 2>&1
   killall qemu-pebble >/dev/null 2>&1
@@ -77,7 +90,7 @@ function stop_emulator(){
 # no persisted config from an earlier session carries into the screenshots.
 function reset_emulator_state(){
   local platform="$1"
-  rm -f "$HOME"/.pebble-sdk/*/"${platform}"/qemu_spi_flash.bin
+  rm -f "$(pebble_sdk_dir)"/*/"${platform}"/qemu_spi_flash.bin
 }
 
 # A crashed watchapp keeps rendering the same crash screen whatever the RTC

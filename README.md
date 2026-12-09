@@ -77,6 +77,23 @@ Watchfaces up to 2.12 don't send the list; the page treats them as supporting
 the settings in `LEGACY_SUPPORTED` in `docs/index.html`. From 2.13 the JS also
 sends the watchface version (`version`), which the page doesn't use yet.
 
+### Store screenshots and banner
+
+`scripts/screenshots.sh` captures the appstore screenshots: it makes a
+`SCREENSHOT` build (mock weather, steps and status icons), photographs five
+times of day on each platform's emulator, and replaces the images in
+`design/store/`. Pass a prefix (and optionally platforms) to capture a variant
+into `screenshots/` instead.
+
+- It runs on Linux only: it needs bash 4 or newer, `md5sum` and `timeout`.
+  macOS ships bash 3.2 and neither command, so run it in the devcontainer
+  there. ImageMagick is optional; without it the animated GIFs are skipped.
+- It stops every running Pebble emulator, not just the ones it started.
+
+`scripts/banner.py` rebuilds `design/store/marketing-banner.png` from those
+screenshots, using the watch frames that ship with the pinned SDK. It needs
+Python 3 with Pillow (`pip install pillow`).
+
 ### SDK version
 
 Every build uses the pebble-tool and Pebble SDK versions pinned in
