@@ -36,16 +36,17 @@ var Config = function(name){
 // mid-launch). A dropped weather reply or ready message otherwise just vanished.
 var SEND_RETRIES = 3;
 var SEND_RETRY_DELAY = 2000;
-var send = function(dict, retriesLeft) {
+var send = function(dict, retriesLeft, onDelivered) {
   if (retriesLeft === undefined) retriesLeft = SEND_RETRIES;
   var diagId = diag.sending(dict);
   Pebble.sendAppMessage(dict, function() {
     diag.delivered(dict, diagId);
+    if (onDelivered) onDelivered();
   }, function(e) {
     diag.notDelivered(dict, retriesLeft, diagId);
     if (retriesLeft > 0) {
       debug('sendAppMessage NACK, retrying:', dict);
-      setTimeout(function() { send(dict, retriesLeft - 1); }, SEND_RETRY_DELAY);
+      setTimeout(function() { send(dict, retriesLeft - 1, onDelivered); }, SEND_RETRY_DELAY);
     } else {
       debug('sendAppMessage failed, giving up:', dict);
     }
@@ -68,8 +69,39 @@ var Weather = function(pebble){
   // last were beats a blank.
   var LAST_LOCATION_KEY = 'last_location';
 
+  // The phone keeps the watch's weather up to date itself, rather than only
+  // answering the watch's requests. PebbleOS can leave a watch app's outgoing
+  // messages stuck "busy" until the app restarts (the watch's request is
+  // delivered, but the system never hears it went), and then no request ever
+  // arrives, while messages from the phone still get through. So the phone
+  // updates when its JS starts, on a timer while it runs, and after settings
+  // change, whenever the last reading it delivered is older than the refresh
+  // interval. Requests from the watch still start an update straight away.
+  var LAST_DELIVERED_KEY = 'weather_last_delivered';
+  var LAST_ATTEMPT_KEY = 'weather_last_attempt';
+  var CHECK_INTERVAL = 60 * 1000;
+  // Updates the phone starts itself are at least this far apart, so a failing
+  // lookup doesn't hit the weather service every minute.
+  var RETRY_MIN = 5 * 60 * 1000;
+  // A lookup that never finishes (e.g. a location fix that never answers)
+  // stops blocking new ones after this long.
+  var LOOKUP_TIMEOUT = 90 * 1000;
+  var inFlight = null;
+
+  var storedTime = function(key) {
+    return Number(localStorage.getItem(key)) || 0;
+  };
+
+  var finish = function() {
+    if (inFlight) {
+      clearTimeout(inFlight);
+      inFlight = null;
+    }
+  };
+
   var sendFailed = function() {
     send({ 'AppKeyWeatherFailed': 1 });
+    finish();
   };
 
   // Map WMO weather code + is_day to icon charCode for custom font
@@ -141,7 +173,10 @@ var Weather = function(pebble){
       }
       debug('fetchWeather success, sending:', data);
       diag.log('fetch_ok', { ms: Date.now() - started });
-      send(data);
+      send(data, undefined, function() {
+        try { localStorage.setItem(LAST_DELIVERED_KEY, String(Date.now())); } catch (e) {}
+      });
+      finish();
     };
     req.onerror = function() {
       debug('fetchWeather network error:', req.status, req.statusText);
@@ -189,6 +224,30 @@ var Weather = function(pebble){
     }
   };
 
+  // One lookup at a time: location, fetch, send.
+  var update = function(reason) {
+    if (inFlight) {
+      diag.log('update_skipped', { reason: reason });
+      return;
+    }
+    inFlight = setTimeout(function() { inFlight = null; }, LOOKUP_TIMEOUT);
+    try { localStorage.setItem(LAST_ATTEMPT_KEY, String(Date.now())); } catch (e) {}
+    diag.log('update', { reason: reason });
+    window.navigator.geolocation.getCurrentPosition(locationSuccess, locationError, LOCATION_OPTS);
+  };
+
+  // An update the phone starts itself: only when weather is on, the last
+  // delivered reading is due for a refresh, and the last try wasn't recent.
+  var updateIfDue = function(reason) {
+    var config = Config('config').load();
+    if (config.weather_enabled === false) return;
+    var refresh = (Number(config.refresh_rate) || 20) * 60 * 1000;
+    var now = Date.now();
+    if (now - storedTime(LAST_DELIVERED_KEY) < refresh - 30 * 1000) return;
+    if (now - storedTime(LAST_ATTEMPT_KEY) < RETRY_MIN) return;
+    update(reason);
+  };
+
   pebble.addEventListener('appmessage', function (e) {
     var dict = e.payload;
     debug('appmessage:', dict);
@@ -200,15 +259,23 @@ var Weather = function(pebble){
       debug('Weather request received, requesting geolocation...');
       // Diagnostics builds number their requests; others always send 1.
       diag.log('request', { number: dict['AppKeyWeatherRequest'] });
-      window.navigator.geolocation.getCurrentPosition(locationSuccess, locationError, LOCATION_OPTS);
+      update('watch request');
     }
   });
+
+  return { update: update, updateIfDue: updateIfDue, checkInterval: CHECK_INTERVAL };
 }(Pebble);
 
+
+var updateTimer = null;
 
 Pebble.addEventListener('ready', function (e) {
   debug('JS ready');
   send({ 'AppKeyJsReady': 1 });
+  Weather.updateIfDue('phone JS start');
+  if (!updateTimer) {
+    updateTimer = setInterval(function() { Weather.updateIfDue('timer'); }, Weather.checkInterval);
+  }
   if (diag.enabled) {
     var watch = Pebble.getActiveWatchInfo ? Pebble.getActiveWatchInfo() : {};
     var fw = watch.firmware || {};
@@ -291,5 +358,8 @@ Pebble.addEventListener('webviewclosed', function(e) {
     }
     dict['AppKeyConfig'] = 1;
     send(dict);
+    // The watch asks for fresh weather after new settings, but in case its
+    // request can't get through, start the update from here too.
+    if (configData.weather_enabled !== false) Weather.update('settings changed');
   }
 });

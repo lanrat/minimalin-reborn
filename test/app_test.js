@@ -6,11 +6,13 @@ var src = fs.readFileSync(process.argv[2], 'utf8');
 var srcDir = path.dirname(process.argv[2]);
 function eq(a, b) { assert.strictEqual(JSON.stringify(a), JSON.stringify(b)); }
 function run(opts) {
-  var sent = [], listeners = {}, xhrs = [], timers = [], opened = [], store = Object.assign({}, opts.store || {});
+  var sent = [], listeners = {}, xhrs = [], timers = [], intervals = [], opened = [], store = Object.assign({}, opts.store || {});
   var ctx = {
     console: console, JSON: JSON, Math: Math, isNaN: isNaN, Error: Error, Object: Object, Array: Array,
     Date: opts.Date || Date, Number: Number, String: String, encodeURIComponent: encodeURIComponent,
-    setTimeout: function(fn) { timers.push(fn); },
+    setTimeout: function(fn) { timers.push(fn); return timers.length; },
+    clearTimeout: function() {},
+    setInterval: function(fn) { intervals.push(fn); return intervals.length; },
     localStorage: { getItem: function(k) { return k in store ? store[k] : null; }, setItem: function(k, v) { store[k] = String(v); },
                     removeItem: function(k) { delete store[k]; } },
     Pebble: {
@@ -33,9 +35,10 @@ function run(opts) {
   };
   vm.runInContext(src, ctx);
   listeners.appmessage.forEach(function(f) { f({ payload: opts.payload || { AppKeyWeatherRequest: 1 } }); });
-  while (timers.length) timers.shift()();
+  if (!opts.noDrain) while (timers.length) timers.shift()();
   return { sent: sent, xhrs: xhrs, store: store, ctx: ctx, listeners: listeners, opened: opened,
-           drain: function() { while (timers.length) timers.shift()(); } };
+           drain: function() { while (timers.length) timers.shift()(); },
+           tick: function() { intervals.forEach(function(f) { f(); }); } };
 }
 var OK = function(x) { x.readyState = 4; x.status = 200; x.responseText = JSON.stringify({ current: { temperature_2m: 20.6, weather_code: 61, is_day: 0 }, daily: { temperature_2m_max: [24.4], temperature_2m_min: [10.5] } }); x.onload(); };
 var here = function(ok) { ok({ coords: { latitude: 1.5, longitude: 2.5 } }); };
@@ -131,7 +134,7 @@ console.log('ok: without diagnostics nothing is logged and Settings opens the se
 
 // A successful update, step by step, and no coordinates stored anywhere.
 r = run({ geo: withAccuracy, respond: OK, diagnostics: true, payload: { AppKeyWeatherRequest: 7 } });
-eq(steps(r.store), ['request', 'location_ok', 'fetch_ok', 'delivered']);
+eq(steps(r.store), ['request', 'update', 'location_ok', 'fetch_ok', 'delivered']);
 eq(find(r.store, 'request')[0].d, { number: 7 });
 eq(find(r.store, 'location_ok')[0].d, { accuracy: 35, ageSec: 4 });
 eq(find(r.store, 'received')[0].d, { keys: 'AppKeyWeatherRequest' });
@@ -143,11 +146,11 @@ console.log('ok: a successful update logs each step, without coordinates');
 // Location failure with and without a saved location; service and delivery errors.
 r = run({ geo: nowhere, respond: OK, diagnostics: true,
           store: { last_location: JSON.stringify({ latitude: 9, longitude: 8 }), diag_last_location_time: String(Date.now() - 90 * 60000) } });
-eq(steps(r.store), ['request', 'location_error', 'location_saved', 'fetch_ok', 'delivered']);
+eq(steps(r.store), ['request', 'update', 'location_error', 'location_saved', 'fetch_ok', 'delivered']);
 eq(find(r.store, 'location_error')[0].d, { code: 3, message: 'timeout' });
 eq(find(r.store, 'location_saved')[0].d, { ageMin: 90 });
 r = run({ geo: nowhere, respond: OK, diagnostics: true });
-eq(steps(r.store), ['request', 'location_error', 'location_none', 'delivered']);
+eq(steps(r.store), ['request', 'update', 'location_error', 'location_none', 'delivered']);
 r = run({ geo: here, respond: function(x) { x.readyState = 4; x.status = 429; x.responseText = '{}'; x.onload(); }, diagnostics: true });
 eq(find(r.store, 'fetch_http_error')[0].d.status, 429);
 r = run({ geo: here, respond: OK, diagnostics: true, nack: function() { return true; } });
@@ -284,3 +287,74 @@ assert.ok(html.indexOf('weather lookups cut off by a phone JS restart: 1') !== -
 assert.ok(/messages to the watch with no answer either way: [1-9]/.test(html));
 assert.ok(find(r.store, 'watch_log_timeout').length >= 2);  // after JS start, and for the report
 console.log('ok: the summary flags cut-off lookups, unanswered sends and a silent watch');
+
+// ---------------------------------------- phone-driven updates (stuck watch outbox)
+
+var deliveredAt = function(store) { return Number(store.weather_last_delivered) || 0; };
+
+// The phone JS starting with nothing delivered yet: it updates on its own,
+// with no request from the watch, and records the delivery.
+r = run({ geo: here, respond: OK, diagnostics: true, payload: {} });
+r.listeners.ready.forEach(function(f) { f({}); });
+assert.ok(r.sent.some(function(d) { return d.AppKeyWeatherTemperature === 21; }));
+assert.ok(deliveredAt(r.store) > 0);
+eq(find(r.store, 'update').map(function(e) { return e.d.reason; }), ['phone JS start']);
+console.log('ok: the phone sends weather when its JS starts, without a watch request');
+
+// Fresh weather: neither another JS start nor the timer fetches again.
+var xhrsBefore = r.xhrs.length;
+r.listeners.ready.forEach(function(f) { f({}); });
+r.tick(); r.drain();
+assert.strictEqual(r.xhrs.length, xhrsBefore);
+console.log('ok: no extra lookups while the delivered weather is fresh');
+
+// Past the refresh interval (20 min default), the timer updates.
+var now = Date.now();
+r = run({ geo: here, respond: OK, diagnostics: true, payload: {},
+          store: { weather_last_delivered: String(now - 21 * 60000), weather_last_attempt: String(now - 21 * 60000) } });
+r.listeners.ready.forEach(function(f) { f({}); });     // JS start: due, updates
+r.store.weather_last_delivered = String(Date.now() - 21 * 60000);
+r.store.weather_last_attempt = String(Date.now() - 21 * 60000);
+var before = r.xhrs.length;
+r.tick(); r.drain();
+assert.strictEqual(r.xhrs.length, before + 1);
+eq(find(r.store, 'update').map(function(e) { return e.d.reason; }), ['phone JS start', 'timer']);
+console.log('ok: the timer updates once the delivered weather is older than the refresh interval');
+
+// The refresh interval comes from the settings (40 min here).
+r = run({ geo: here, respond: OK, payload: {},
+          store: { config: JSON.stringify({ refresh_rate: 40 }), weather_last_delivered: String(now - 30 * 60000) } });
+r.listeners.ready.forEach(function(f) { f({}); });
+assert.strictEqual(r.xhrs.length, 0);
+console.log('ok: the refresh interval from the settings is respected');
+
+// A failing lookup isn't retried by the phone more than every 5 minutes.
+r = run({ geo: here, respond: function(x) { x.readyState = 4; x.status = 503; x.responseText = ''; x.onload(); }, payload: {} });
+r.listeners.ready.forEach(function(f) { f({}); });
+r.tick(); r.tick(); r.tick(); r.drain();
+assert.strictEqual(r.xhrs.length, 1);
+console.log('ok: failed lookups are not retried every minute');
+
+// Weather switched off: the phone never starts lookups on its own.
+r = run({ geo: here, respond: OK, payload: {}, store: { config: JSON.stringify({ weather_enabled: false }) } });
+r.listeners.ready.forEach(function(f) { f({}); });
+r.tick(); r.drain();
+assert.strictEqual(r.xhrs.length, 0);
+console.log('ok: no lookups when weather is turned off');
+
+// Two watch requests at once (as at startup): one lookup, the second skipped.
+var pending = [];
+r = run({ geo: function(ok) { pending.push(ok); }, respond: OK, diagnostics: true, payload: { AppKeyWeatherRequest: 1 }, noDrain: true });
+r.listeners.appmessage[0]({ payload: { AppKeyWeatherRequest: 2 } });
+assert.strictEqual(pending.length, 1);
+eq(find(r.store, 'update_skipped').map(function(e) { return e.d.reason; }), ['watch request']);
+pending[0]({ coords: { latitude: 1, longitude: 2 } });
+assert.strictEqual(r.xhrs.length, 1);
+console.log('ok: only one lookup runs at a time');
+
+// New settings: the phone starts an update itself, in case the watch can't ask.
+r = run({ geo: here, respond: OK, payload: {}, store: { weather_last_delivered: String(Date.now()) } });
+before = r.xhrs.length;
+r.listeners.webviewclosed.forEach(function(f) { f({ response: encodeURIComponent(JSON.stringify({ temperature_unit: 1, weather_enabled: true })) }); });
+assert.strictEqual(r.xhrs.length, before + 1);
+console.log('ok: changing settings starts an update from the phone');

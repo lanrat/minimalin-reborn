@@ -52,6 +52,8 @@ var LOCATION_ERRORS = { 1: 'PERMISSION_DENIED', 2: 'POSITION_UNAVAILABLE', 3: 'T
 var PHONE_EVENTS = {
   js_start: function(d) { return 'phone JS started (watch ' + d.platform + ', firmware ' + d.firmware + ')'; },
   request: function(d) { return 'weather request' + (d.number ? ' #' + d.number : '') + ' received from the watch'; },
+  update: function(d) { return 'weather update started (' + d.reason + ')'; },
+  update_skipped: function(d) { return 'weather update not started (' + d.reason + '): one is already running'; },
   location_ok: function(d) {
     return 'location OK (accuracy ' + d.accuracy + ' m' + (typeof d.ageSec === 'number' ? ', fix ' + d.ageSec + ' s old' : '') + ')';
   },
@@ -318,6 +320,9 @@ var summary = function(lines, offset) {
     '  messages to the watch with no answer either way: ' + unanswered,
     '  messages received from the watch: ' + count(phone('received'))
   ];
+  var reasons = tally(phone('update'), function(l) { return l.data.reason; });
+  out.push('  weather updates started, by reason:' + (reasons.length ? '' : ' none'));
+  reasons.forEach(function(r) { out.push('    ' + r); });
   var failures = [].concat(
     tally(watch(9), function(l) { return 'watch request not delivered: ' + result(l.v); }),
     tally(function(l) { return l.who === 'watch' && (l.code === 6 || l.code === 7); },
