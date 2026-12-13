@@ -1,4 +1,7 @@
-// DEBUG and APP_VERSION are set in build_config.js (generated at build time)
+// DEBUG, APP_VERSION and DIAGNOSTICS are set in build_config.js (generated at
+// build time). Diagnostics are only on in `make diag` builds; elsewhere every
+// diag.* call below does nothing.
+var diag = require('./diagnostics.js');
 
 function debug() {
   if (!window.DEBUG) return;
@@ -35,7 +38,10 @@ var SEND_RETRIES = 3;
 var SEND_RETRY_DELAY = 2000;
 var send = function(dict, retriesLeft) {
   if (retriesLeft === undefined) retriesLeft = SEND_RETRIES;
-  Pebble.sendAppMessage(dict, function() {}, function(e) {
+  Pebble.sendAppMessage(dict, function() {
+    diag.delivered(dict);
+  }, function(e) {
+    diag.notDelivered(dict, retriesLeft);
     if (retriesLeft > 0) {
       debug('sendAppMessage NACK, retrying:', dict);
       setTimeout(function() { send(dict, retriesLeft - 1); }, SEND_RETRY_DELAY);
@@ -109,6 +115,7 @@ var Weather = function(pebble){
       '&current=temperature_2m,weather_code,is_day' +
       '&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto';
     debug('fetchWeather requesting:', url);
+    var started = Date.now();
     req.open('GET', url, true);
     req.timeout = REQUEST_TIMEOUT;
     req.onload = function () {
@@ -118,6 +125,7 @@ var Weather = function(pebble){
         // 429 here is Open-Meteo's rate limit (per IP, so shared with everyone
         // behind the same carrier NAT).
         debug('fetchWeather error, status:', req.status, 'response:', req.responseText);
+        diag.log('fetch_http_error', { status: req.status, ms: Date.now() - started });
         sendFailed();
         return;
       }
@@ -126,18 +134,22 @@ var Weather = function(pebble){
         data = parseWeather(req.responseText);
       } catch (e) {
         debug('fetchWeather bad response:', e.message, req.responseText);
+        diag.log('fetch_bad_response', { message: String(e.message).slice(0, 80) });
         sendFailed();
         return;
       }
       debug('fetchWeather success, sending:', data);
+      diag.log('fetch_ok', { ms: Date.now() - started });
       send(data);
     };
     req.onerror = function() {
       debug('fetchWeather network error:', req.status, req.statusText);
+      diag.log('fetch_network_error', { ms: Date.now() - started });
       sendFailed();
     };
     req.ontimeout = function() {
       debug('fetchWeather timed out');
+      diag.log('fetch_timeout');
       sendFailed();
     };
     req.send(null);
@@ -145,6 +157,11 @@ var Weather = function(pebble){
 
   var locationSuccess = function(pos) {
     debug('locationSuccess:', pos.coords.latitude, pos.coords.longitude);
+    diag.log('location_ok', {
+      accuracy: Math.round(pos.coords.accuracy),
+      ageSec: pos.timestamp ? Math.round((Date.now() - pos.timestamp) / 1000) : null
+    });
+    diag.locationSaved();
     try {
       localStorage.setItem(LAST_LOCATION_KEY, JSON.stringify({
         latitude: pos.coords.latitude,
@@ -156,14 +173,17 @@ var Weather = function(pebble){
 
   var locationError = function(err) {
     debug('locationError:', err.code, err.message);
+    diag.log('location_error', { code: err.code, message: String(err.message || '').slice(0, 80) });
     var last = null;
     try {
       last = JSON.parse(localStorage.getItem(LAST_LOCATION_KEY));
     } catch (e) {}
     if (last && typeof last.latitude === 'number' && typeof last.longitude === 'number') {
       debug('Using last known location:', last.latitude, last.longitude);
+      diag.log('location_saved', { ageMin: diag.savedLocationAgeMin() });
       fetchWeather(last.latitude, last.longitude);
     } else {
+      diag.log('location_none');
       sendFailed();
     }
   };
@@ -171,8 +191,13 @@ var Weather = function(pebble){
   pebble.addEventListener('appmessage', function (e) {
     var dict = e.payload;
     debug('appmessage:', dict);
+    if(diag.enabled && dict['AppKeyDiagLog'] !== undefined) {
+      diag.mergeWatchLog(dict['AppKeyDiagLog'], dict['AppKeyDiagRequest']);
+    }
     if(dict['AppKeyWeatherRequest']) {
       debug('Weather request received, requesting geolocation...');
+      // Diagnostics builds number their requests; others always send 1.
+      diag.log('request', { number: dict['AppKeyWeatherRequest'] });
       window.navigator.geolocation.getCurrentPosition(locationSuccess, locationError, LOCATION_OPTS);
     }
   });
@@ -182,6 +207,18 @@ var Weather = function(pebble){
 Pebble.addEventListener('ready', function (e) {
   debug('JS ready');
   send({ 'AppKeyJsReady': 1 });
+  if (diag.enabled) {
+    var watch = Pebble.getActiveWatchInfo ? Pebble.getActiveWatchInfo() : {};
+    var fw = watch.firmware || {};
+    diag.log('js_start', {
+      platform: watch.platform || '?',
+      firmware: [fw.major, fw.minor, fw.patch].join('.') + (fw.suffix ? '-' + fw.suffix : '')
+    });
+    // Collect the watch's log now too, so the phone has a copy even if the
+    // watch's ring moves on before the report is opened. After a pause, so it
+    // doesn't race the ready message.
+    setTimeout(function() { diag.fetchWatchLog(send); }, 2000);
+  }
 });
 
 
@@ -220,6 +257,17 @@ Pebble.addEventListener('showConfiguration', function() {
     params.version = window.APP_VERSION;
   }
   var query = '?config=' + encodeURIComponent(JSON.stringify(params));
+  if (diag.enabled) {
+    // Diagnostics builds open the report, which links on to the settings.
+    diag.log('settings_opened');
+    diag.fetchWatchLog(send, function() {
+      Pebble.openURL(diag.reportPage(URL + query, [
+        'Minimalin Reborn ' + (window.APP_VERSION || '?') + ' diagnostics build',
+        'Report made ' + new Date().toString()
+      ]));
+    });
+    return;
+  }
   Pebble.openURL(URL + query);
 });
 
@@ -227,6 +275,11 @@ Pebble.addEventListener('webviewclosed', function(e) {
   if(e.response){
     var config = Config('config');
     var configData = JSON.parse(decodeURIComponent(e.response));
+    if (diag.enabled && configData && configData.diag_action === 'clear') {
+      diag.clear();
+      send({ 'AppKeyDiagRequest': 2 });
+      return;
+    }
     config.store(configData);
     var dict = { AppKeyConfig: 1 };
     for(var key in SETTINGS){

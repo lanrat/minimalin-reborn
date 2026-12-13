@@ -20,6 +20,8 @@
       "AppKeyDistanceUnit": 25,
       "AppKeyExtraDetail": 24,
       "AppKeyDateDisplayed": 2,
+      "AppKeyDiagLog": 27,
+      "AppKeyDiagRequest": 26,
       "AppKeyHealthEnabled": 19,
       "AppKeyHourHandColor": 1,
       "AppKeyInfoColor": 7,

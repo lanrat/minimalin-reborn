@@ -1,15 +1,18 @@
 // Host-side tests for the PebbleKit JS weather path: drives src/pkjs/app.js
 // with fake Pebble, geolocation, XHR and localStorage. Run by `make test`.
 // Usage: node test/app_test.js src/pkjs/app.js
-var fs = require('fs'), vm = require('vm'), assert = require('assert');
+var fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path');
 var src = fs.readFileSync(process.argv[2], 'utf8');
+var srcDir = path.dirname(process.argv[2]);
 function eq(a, b) { assert.strictEqual(JSON.stringify(a), JSON.stringify(b)); }
 function run(opts) {
   var sent = [], listeners = {}, xhrs = [], timers = [], opened = [], store = Object.assign({}, opts.store || {});
   var ctx = {
     console: console, JSON: JSON, Math: Math, isNaN: isNaN, Error: Error, Object: Object, Array: Array,
+    Date: opts.Date || Date, Number: Number, String: String, encodeURIComponent: encodeURIComponent,
     setTimeout: function(fn) { timers.push(fn); },
-    localStorage: { getItem: function(k) { return k in store ? store[k] : null; }, setItem: function(k, v) { store[k] = String(v); } },
+    localStorage: { getItem: function(k) { return k in store ? store[k] : null; }, setItem: function(k, v) { store[k] = String(v); },
+                    removeItem: function(k) { delete store[k]; } },
     Pebble: {
       addEventListener: function(n, f) { (listeners[n] = listeners[n] || []).push(f); },
       sendAppMessage: function(d, ok, fail) { sent.push(d); (opts.nack && opts.nack(d, sent) ? fail : ok)({}); },
@@ -18,11 +21,21 @@ function run(opts) {
     },
     XMLHttpRequest: function() { var x = this; xhrs.push(x); x.open = function(m, u) { x.url = u; }; x.send = function() { opts.respond(x); }; }
   };
-  ctx.window = ctx; if (opts.version) ctx.APP_VERSION = opts.version; ctx.window.navigator = { geolocation: { getCurrentPosition: function(ok, err, o) { ctx.locOpts = o; opts.geo(ok, err); } } };
-  vm.runInNewContext(src, ctx);
-  listeners.appmessage.forEach(function(f) { f({ payload: { AppKeyWeatherRequest: 1 } }); });
+  ctx.window = ctx; if (opts.version) ctx.APP_VERSION = opts.version; if (opts.diagnostics) ctx.DIAGNOSTICS = true;
+  ctx.window.navigator = { geolocation: { getCurrentPosition: function(ok, err, o) { ctx.locOpts = o; opts.geo(ok, err); } } };
+  vm.createContext(ctx);
+  // The phone app's require(): a sibling file run in the same context.
+  ctx.require = function(name) {
+    var module = { exports: {} };
+    var code = fs.readFileSync(path.join(srcDir, name), 'utf8');
+    vm.runInContext('(function (module, exports) {' + code + '\n})', ctx)(module, module.exports);
+    return module.exports;
+  };
+  vm.runInContext(src, ctx);
+  listeners.appmessage.forEach(function(f) { f({ payload: opts.payload || { AppKeyWeatherRequest: 1 } }); });
   while (timers.length) timers.shift()();
-  return { sent: sent, xhrs: xhrs, store: store, ctx: ctx, listeners: listeners, opened: opened };
+  return { sent: sent, xhrs: xhrs, store: store, ctx: ctx, listeners: listeners, opened: opened,
+           drain: function() { while (timers.length) timers.shift()(); } };
 }
 var OK = function(x) { x.readyState = 4; x.status = 200; x.responseText = JSON.stringify({ current: { temperature_2m: 20.6, weather_code: 61, is_day: 0 }, daily: { temperature_2m_max: [24.4], temperature_2m_min: [10.5] } }); x.onload(); };
 var here = function(ok) { ok({ coords: { latitude: 1.5, longitude: 2.5 } }); };
@@ -97,3 +110,118 @@ assert.strictEqual(msg.AppKeyConfig, 1); assert.strictEqual(msg.AppKeyMilitaryTi
 assert.ok('AppKeyDistanceUnit' in msg);
 eq(JSON.parse(r.store.config), { military_time: true, refresh_rate: 40 });
 console.log('ok: saved settings are stored and forwarded to the watch');
+
+// ---------------------------------------------------------------- diagnostics
+
+var diagKeys = function(store) { return Object.keys(store).filter(function(k) { return /^diag_/.test(k); }); };
+var phoneLog = function(store) { return JSON.parse(store.diag_phone_log || '[]'); };
+var events = function(store) { return phoneLog(store).map(function(e) { return e.e; }); };
+var withAccuracy = function(ok) { ok({ coords: { latitude: 51.5, longitude: -0.12, accuracy: 35.4 }, timestamp: Date.now() - 4000 }); };
+
+// Normal builds: nothing is logged, and a diag_action reply is just settings.
+r = run({ geo: withAccuracy, respond: OK });
+r.listeners.ready.forEach(function(f) { f({}); });
+eq(diagKeys(r.store), []);
+r.listeners.showConfiguration.forEach(function(f) { f(); });
+assert.ok(/^https:\/\/lanrat\.github\.io\/minimalin-reborn\/\?config=/.test(r.opened[0]));
+console.log('ok: without diagnostics nothing is logged and Settings opens the settings page');
+
+// A successful update, step by step, and no coordinates stored anywhere.
+r = run({ geo: withAccuracy, respond: OK, diagnostics: true, payload: { AppKeyWeatherRequest: 7 } });
+eq(events(r.store), ['request', 'location_ok', 'fetch_ok', 'delivered']);
+var log = phoneLog(r.store);
+eq(log[0].d, { number: 7 });
+eq(log[1].d, { accuracy: 35, ageSec: 4 });
+assert.ok(!/51\.5|0\.12/.test(JSON.stringify(diagKeys(r.store).map(function(k) { return r.store[k]; }))));
+console.log('ok: a successful update logs each step, without coordinates');
+
+// Location failure with and without a saved location; service and delivery errors.
+r = run({ geo: nowhere, respond: OK, diagnostics: true,
+          store: { last_location: JSON.stringify({ latitude: 9, longitude: 8 }), diag_last_location_time: String(Date.now() - 90 * 60000) } });
+eq(events(r.store), ['request', 'location_error', 'location_saved', 'fetch_ok', 'delivered']);
+eq(phoneLog(r.store)[1].d, { code: 3, message: 'timeout' });
+eq(phoneLog(r.store)[2].d, { ageMin: 90 });
+r = run({ geo: nowhere, respond: OK, diagnostics: true });
+eq(events(r.store), ['request', 'location_error', 'location_none', 'delivered']);
+r = run({ geo: here, respond: function(x) { x.readyState = 4; x.status = 429; x.responseText = '{}'; x.onload(); }, diagnostics: true });
+assert.ok(events(r.store).indexOf('fetch_http_error') !== -1);
+eq(phoneLog(r.store).filter(function(e) { return e.e === 'fetch_http_error'; })[0].d.status, 429);
+r = run({ geo: here, respond: OK, diagnostics: true, nack: function() { return true; } });
+eq(events(r.store).slice(-4), ['send_retry', 'send_retry', 'send_retry', 'send_failed']);
+console.log('ok: location, service and delivery failures are each logged');
+
+// The watch's ring: oldest first across the wrap, deduplicated when sent again.
+var ringBytes = function(list, head, capacity) {
+  var b = new Array(6 + 8 * capacity).fill(0);
+  b[0] = 1; b[2] = head & 255; b[3] = head >> 8; b[4] = list.length & 255; b[5] = list.length >> 8;
+  list.forEach(function(e, i) {
+    var at = 6 + ((head - list.length + i + capacity) % capacity) * 8;
+    [0, 1, 2, 3].forEach(function(k) { b[at + k] = (e.t >>> (8 * k)) & 255; });
+    b[at + 4] = e.c; b[at + 5] = e.d || 0; b[at + 6] = (e.v || 0) & 255; b[at + 7] = (e.v || 0) >> 8;
+  });
+  return b;
+};
+var nowSec = Math.floor(Date.now() / 1000);
+var watchEvents = [
+  { t: nowSec - 600, c: 3 },               // Bluetooth disconnected
+  { t: nowSec - 540, c: 5, v: 3 },         // request #3 sent
+  { t: nowSec - 539, c: 9, d: 3, v: 8 },   // ...not delivered: NOT_CONNECTED
+  { t: nowSec - 480, c: 2 },               // Bluetooth connected
+  { t: nowSec - 470, c: 5, v: 4 },         // request #4 sent
+  { t: nowSec - 469, c: 8, v: 4 },         // ...delivered
+  { t: nowSec - 460, c: 10, d: 1 }         // weather received
+];
+var bytes = ringBytes(watchEvents, 2, 6 + 1);  // a 7-slot ring, wrapped
+r = run({ geo: here, respond: OK, diagnostics: true, payload: { AppKeyWeatherRequest: 4 } });
+var listener = r.listeners.appmessage[0];
+listener({ payload: { AppKeyDiagLog: bytes, AppKeyDiagRequest: nowSec } });
+listener({ payload: { AppKeyDiagLog: bytes, AppKeyDiagRequest: nowSec } });
+var stored = JSON.parse(r.store.diag_watch_log);
+eq(stored.map(function(e) { return e.c; }), [3, 5, 9, 2, 5, 8, 10]);
+eq(phoneLog(r.store).filter(function(e) { return e.e === 'watch_log'; }).map(function(e) { return e.d.added; }), [7, 0]);
+console.log('ok: the watch log decodes oldest first across the wrap and merges without duplicates');
+
+// The report: Settings asks the watch for its log, then opens a data: page.
+var sentBefore = r.sent.length;
+r.listeners.showConfiguration.forEach(function(f) { f(); });
+eq(r.sent[sentBefore], { AppKeyDiagRequest: 1 });
+assert.strictEqual(r.opened.length, 0);  // waits for the watch's log
+listener({ payload: { AppKeyDiagLog: bytes, AppKeyDiagRequest: nowSec } });
+assert.strictEqual(r.opened.length, 1);
+assert.ok(/^data:text\/html;charset=utf-8,/.test(r.opened[0]));
+var html = decodeURIComponent(r.opened[0].slice('data:text/html;charset=utf-8,'.length));
+assert.ok(html.indexOf('requests sent by the watch but never logged by the phone: 1') !== -1);
+assert.ok(html.indexOf('NOT_CONNECTED: no Bluetooth link') !== -1);
+assert.ok(html.indexOf('Bluetooth disconnected') !== -1);
+assert.ok(html.indexOf('href="https://lanrat.github.io/minimalin-reborn/?config=') !== -1);
+assert.ok(html.indexOf('pebblejs://close#' + encodeURIComponent(JSON.stringify({ diag_action: 'clear' }))) !== -1);
+console.log('ok: Settings opens a report with the merged timeline, summary and a link to the settings');
+
+// Without a reply, the report still opens after the wait, noting it.
+r = run({ geo: here, respond: OK, diagnostics: true });
+r.listeners.showConfiguration.forEach(function(f) { f(); });
+assert.strictEqual(r.opened.length, 0);
+r.drain();
+assert.strictEqual(r.opened.length, 1);
+assert.ok(events(r.store).indexOf('watch_log_timeout') !== -1);
+console.log('ok: with no reply from the watch the report still opens, noting the timeout');
+
+// Text from outside (here a location error message) is escaped in the page.
+r = run({ geo: function(ok, err) { err({ code: 2, message: '<img src=x onerror=alert(1)>' }); }, respond: OK, diagnostics: true });
+r.listeners.showConfiguration.forEach(function(f) { f(); });
+r.drain();
+html = decodeURIComponent(r.opened[0].slice('data:text/html;charset=utf-8,'.length));
+assert.ok(html.indexOf('<img src=x') === -1 && html.indexOf('&lt;img src=x') !== -1);
+console.log('ok: logged text is escaped in the report page');
+
+// Clear log: both logs go, the watch is told, and it isn't taken as settings.
+r = run({ geo: here, respond: OK, diagnostics: true, store: { config: JSON.stringify({ military_time: true }) } });
+listener = r.listeners.appmessage[0];
+listener({ payload: { AppKeyDiagLog: bytes, AppKeyDiagRequest: nowSec } });
+sentBefore = r.sent.length;
+r.listeners.webviewclosed.forEach(function(f) { f({ response: encodeURIComponent(JSON.stringify({ diag_action: 'clear' })) }); });
+eq(r.sent.slice(sentBefore), [{ AppKeyDiagRequest: 2 }]);
+assert.ok(!('diag_watch_log' in r.store));
+eq(events(r.store), ['cleared']);
+eq(JSON.parse(r.store.config), { military_time: true });
+console.log('ok: Clear log empties both logs and leaves the settings alone');

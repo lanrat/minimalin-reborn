@@ -20,6 +20,12 @@ build: set-version build-config-release init_overlays
 debug: set-version build-config-debug init_overlays
 	pebble build
 
+# A build with weather diagnostics: the watch and phone keep a log of every
+# weather update, and Settings opens a report of it (see README). For our own
+# testing only: never release it.
+diag: set-version build-config-diag init_overlays
+	DIAGNOSTICS=1 pebble build
+
 set-version:
 	@sed 's/"version": "[^"]*"/"version": "$(GIT_VERSION)"/' package.template.json > package.json
 	@echo "Version: $(GIT_VERSION)"
@@ -32,6 +38,9 @@ build-config-release:
 
 build-config-debug:
 	@printf 'window.DEBUG = true;\nwindow.APP_VERSION = "%s";\n' "$(GIT_VERSION)" > src/pkjs/build_config.js
+
+build-config-diag:
+	@printf 'window.DEBUG = true;\nwindow.DIAGNOSTICS = true;\nwindow.APP_VERSION = "%s";\n' "$(GIT_VERSION)" > src/pkjs/build_config.js
 
 config:
 	pebble emu-app-config --emulator $(PEBBLE_EMULATOR)
@@ -81,6 +90,9 @@ test:
 	$(CC) -std=c99 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -I src/c \
 		test/dim_color_test.c src/c/dim_color.c -lcmocka -o build/test/dim_color_test
 	./build/test/dim_color_test
+	$(CC) -std=c99 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -DDIAGNOSTICS -I src/c \
+		test/diag_ring_test.c src/c/diag_ring.c -lcmocka -o build/test/diag_ring_test
+	./build/test/diag_ring_test
 	node test/app_test.js src/pkjs/app.js
 
-.PHONY: all build debug test config log install clean size logs screenshot deploy timeline-on timeline-off wipe phone-logs build-config-release build-config-debug set-version
+.PHONY: all build debug diag build-config-diag test config log install clean size logs screenshot deploy timeline-on timeline-off wipe phone-logs build-config-release build-config-debug set-version

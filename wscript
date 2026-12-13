@@ -27,6 +27,7 @@ def configure(ctx):
     """
     # Fetch custom configuration from environment variables
     fetch_conf(ctx, 'SCREENSHOT')
+    fetch_conf(ctx, 'DIAGNOSTICS')
     fetch_conf(ctx, 'NO_BT')
     fetch_conf(ctx, 'CONFIG_BLUETOOTH_ICON')
     fetch_conf(ctx, 'CONFIG_DATE_DISPLAYED')

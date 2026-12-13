@@ -6,6 +6,7 @@
 #include "messenger.h"
 #include "minimalin.h"
 #include "geometry.h"
+#include "diag.h"
 
 // #define d(string, ...) APP_LOG (APP_LOG_LEVEL_DEBUG, string, ##__VA_ARGS__)
 // #define e(string, ...) APP_LOG (APP_LOG_LEVEL_ERROR, string, ##__VA_ARGS__)
@@ -293,6 +294,7 @@ static void config_health_enabled_updated(DictionaryIterator * iter, Tuple * tup
 // the watch never asking until the face was relaunched. It is still the best
 // moment to ask, so ask now.
 static void js_ready_callback(DictionaryIterator * iter, Tuple * tuple){
+  DIAG_LOG(DiagJsReady, 0, 0);
   weather_reset_backoff();
   schedule_weather_request(NOW);
 }
@@ -316,6 +318,7 @@ static void weather_requested_callback(DictionaryIterator * iter, Tuple * tuple)
       s_context.weather.low = low_tuple->value->int8;
     }
     weather_reset_backoff();
+    DIAG_LOG(DiagWeatherReceived, s_context.weather.has_range, 0);
   }
   persist_write_data(PersistKeyWeather, &s_context.weather, sizeof(Weather));
   text_block_mark_dirty(s_weather_info);
@@ -324,6 +327,7 @@ static void weather_requested_callback(DictionaryIterator * iter, Tuple * tuple)
 
 static void messenger_callback(DictionaryIterator * iter){
   if(dict_find(iter, AppKeyConfig)){
+    DIAG_LOG(DiagConfigReceived, 0, 0);
     config_save(s_config, PersistKeyConfig);
     s_context.reset_weather = true;
     weather_reset_backoff();
@@ -603,6 +607,21 @@ static void weather_info_update_proc(TextBlock * block){
     }
 #endif
   }
+#ifdef DIAGNOSTICS
+  // Log the moments the shown reading goes stale and disappears: they mark
+  // when the trouble started without anyone noting the time.
+  static int s_shown_state = -1;
+  const int shown_state = !weather_valid ? 2 : overdue ? 1 : 0;
+  if(shown_state != s_shown_state){
+    if(shown_state == 1){
+      DIAG_LOG(DiagWeatherDimmed, 0, 0);
+    }else if(shown_state == 2){
+      // value: 1 if there was a reading that expired, 0 if there never was one.
+      DIAG_LOG(DiagWeatherHidden, 0, weather.timestamp != 0);
+    }
+    s_shown_state = shown_state;
+  }
+#endif
 #endif
   const GColor info_color = config_get_color(s_config, ConfigKeyInfoColor);
   text_block_set_text(block, info_buffer, info_color);
@@ -644,6 +663,23 @@ static void send_weather_request_callback(void * context){
     return;
   }
   DictionaryIterator *out_iter;
+#ifdef DIAGNOSTICS
+  const AppMessageResult begin_result = app_message_outbox_begin(&out_iter);
+  if(begin_result != APP_MSG_OK){
+    DIAG_LOG(DiagRequestBusy, 0, begin_result);
+    return;
+  }
+  // Numbered, so gaps in the phone's log show requests that never reached it.
+  static int s_request_number;
+  const int value = ++s_request_number;
+  dict_write_int(out_iter, AppKeyWeatherRequest, &value, sizeof(int), true);
+  const AppMessageResult send_result = app_message_outbox_send();
+  if(send_result != APP_MSG_OK){
+    DIAG_LOG(DiagRequestSendError, 0, send_result);
+    return;
+  }
+  DIAG_LOG(DiagRequestSent, 0, value);
+#else
   if(app_message_outbox_begin(&out_iter) != APP_MSG_OK){
     // Our outbox is busy; nothing reached the phone, so no backoff. The next
     // minute tick tries again.
@@ -654,6 +690,7 @@ static void send_weather_request_callback(void * context){
   if(app_message_outbox_send() != APP_MSG_OK){
     return;
   }
+#endif
   // Wait for the answer before asking again. A weather reply resets this; a
   // failure reply, a NACK or silence leave it, so the retries spread out from
   // a minute up to the refresh rate.
@@ -784,6 +821,7 @@ static void update_watch_info_layer_visibility(){
 }
 
 static void bt_handler(bool connected){
+  DIAG_LOG(connected ? DiagBtConnected : DiagBtDisconnected, 0, 0);
   if(connected){
     weather_reset_backoff();
     schedule_weather_request(NOW);
@@ -1015,7 +1053,44 @@ static void main_window_unload(Window *window) {
   text_block_destroy(s_watch_info);
 }
 
+#ifdef DIAGNOSTICS
+static void diag_request_callback(DictionaryIterator * iter, Tuple * tuple){
+  diag_request(tuple->value->int32);
+}
+
+static void diag_weather_failed_callback(DictionaryIterator * iter, Tuple * tuple){
+  DIAG_LOG(DiagWeatherFailReply, 0, (uint16_t) tuple->value->int32);
+}
+
+static void diag_outbox_sent(DictionaryIterator * iter, void * context){
+  const Tuple * const request = dict_find(iter, AppKeyWeatherRequest);
+  if(request){
+    DIAG_LOG(DiagRequestAcked, 0, (uint16_t) request->value->int32);
+  }
+}
+
+// Why a message didn't get through: not connected, no answer in time, the
+// phone refused it, or the phone app isn't running this watchface's JS.
+static void diag_outbox_failed(DictionaryIterator * iter, AppMessageResult reason, void * context){
+  if(diag_is_upload(iter)){
+    DIAG_LOG(DiagUploadFailed, 0, reason);
+    return;
+  }
+  const Tuple * const request = dict_find(iter, AppKeyWeatherRequest);
+  if(request){
+    DIAG_LOG(DiagRequestFailed, (uint8_t) request->value->int32, reason);
+  }
+}
+
+static void diag_inbox_dropped(AppMessageResult reason, void * context){
+  DIAG_LOG(DiagInboxDropped, 0, reason);
+}
+#endif
+
 static void init() {
+#ifdef DIAGNOSTICS
+  diag_init();
+#endif
   Message messages[] = {
     { AppKeyJsReady, js_ready_callback },
     { AppKeyBackgroundColor, config_background_color_updated },
@@ -1035,12 +1110,21 @@ static void init() {
     { AppKeyMilitaryTime, config_military_time_updated },
     { AppKeyHealthEnabled, config_health_enabled_updated },
     { AppKeyBatteryDisplayedAt, config_battery_displayed_at_updated },
+#ifdef DIAGNOSTICS
+    { DIAG_APP_KEY_REQUEST, diag_request_callback },
+    { AppKeyWeatherFailed, diag_weather_failed_callback },
+#endif
 #ifdef HIGH_DPI_INFO
     { AppKeyExtraDetail, config_extra_detail_updated },
     { AppKeyDistanceUnit, config_distance_unit_updated }
 #endif
   };
   s_messenger = messenger_create(ARRAY_LENGTH(messages), messenger_callback, messages);
+#ifdef DIAGNOSTICS
+  app_message_register_outbox_sent(diag_outbox_sent);
+  app_message_register_outbox_failed(diag_outbox_failed);
+  app_message_register_inbox_dropped(diag_inbox_dropped);
+#endif
   weather_reset_backoff();
 #if defined(PBL_PLATFORM_GABBRO)
   s_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_NUPE_33));
@@ -1093,6 +1177,9 @@ static void deinit() {
   fonts_unload_custom_font(s_sub_font);
 #endif
   s_messenger = messenger_destroy(s_messenger);
+#ifdef DIAGNOSTICS
+  diag_deinit();
+#endif
 }
 
 int main(void) {

@@ -28,9 +28,14 @@ Messenger * messenger_create(const int32_t size, MessengerCallback callback, Mes
   app_message_register_inbox_received(inbox_received_handler);
   // The largest inbound message is the settings push: about 20 int tuples of
   // 11 bytes each, ~230 bytes. 512 leaves room for more settings. The only
-  // outbound message is the one-int weather request (~12 bytes). Every byte
+  // outbound message is the one-int weather request (~12 bytes), except in a
+  // diagnostics build, which also sends its event log (~505 bytes). Every byte
   // here comes out of the app heap, which is only ~13 KB on aplite.
+#ifdef DIAGNOSTICS
+  app_message_open(512, 512);
+#else
   app_message_open(512, 64);
+#endif
   return messenger;
 }
 
