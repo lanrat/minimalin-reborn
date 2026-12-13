@@ -278,8 +278,10 @@ var summary = function(lines, offset) {
   );
   out.push('  problems:' + (failures.length ? '' : ' none'));
   failures.forEach(function(f) { out.push('    ' + f); });
+  // offset = phone clock - watch clock.
   if (Math.abs(offset) > 5000) {
-    out.push('', 'Note: the watch clock is ' + Math.round(offset / 1000) + ' s behind the phone; watch times are adjusted.');
+    out.push('', 'Note: the watch clock is ' + Math.round(Math.abs(offset) / 1000) + ' s ' +
+      (offset > 0 ? 'behind' : 'ahead of') + ' the phone; watch times are adjusted to the phone\'s.');
   }
   return out;
 };

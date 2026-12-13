@@ -60,6 +60,17 @@ set-version`) has created `package.json` at least once.
 
 `make test` runs the host-side unit tests (needs `libcmocka-dev`).
 
+### Weather diagnostics build
+
+`make diag` builds a version for tracking down weather that goes missing. It's
+for our own testing; never release it. The watch logs each weather request
+and its outcome, Bluetooth drops, and when the shown reading goes dimmed or
+hidden; the phone logs location, the weather fetch and delivery. Opening the
+watchface's Settings in the Pebble app then shows a report of both instead of
+the settings page, with a button to copy it and a link on to the settings.
+Normal builds compile none of the watch side (`DIAGNOSTICS` is unset), and
+the phone side is switched off in them.
+
 ### Settings page
 
 The settings page lives in `docs/` and is served by GitHub Pages straight from
