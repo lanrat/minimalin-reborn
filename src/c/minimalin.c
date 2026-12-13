@@ -917,6 +917,39 @@ static void unobstructed_did_change(void * context){
 }
 #endif
 
+#ifdef DIAGNOSTICS
+static void format_clock(const time_t when, char * out, const size_t size){
+  if(when <= 0){
+    snprintf(out, size, "none");
+    return;
+  }
+  const struct tm * const t = localtime(&when);
+  snprintf(out, size, "%02d:%02d", t->tm_hour, t->tm_min);
+}
+
+// A flick of the wrist shows the watch's own log for a few seconds, under a
+// status line: Bluetooth, the shown reading's time, and the next retry.
+static void diag_tap_handler(AccelAxisType axis, int32_t direction){
+  char weather_at[8];
+  char retry_at[8];
+  format_clock(s_context.weather.timestamp, weather_at, sizeof(weather_at));
+  // The next request: at the refresh time, or later if a retry is backing off.
+  time_t next = s_context.weather.timestamp + config_get_int(s_config, ConfigKeyRefreshRate) * 60;
+  if(s_weather_next_attempt > next){
+    next = s_weather_next_attempt;
+  }
+  if(next > time(NULL)){
+    format_clock(next, retry_at, sizeof(retry_at));
+  }else{
+    snprintf(retry_at, sizeof(retry_at), "now");
+  }
+  char status[48];
+  snprintf(status, sizeof(status), "BT %s  wx %s  next %s",
+           s_context.bluetooth_connected ? "on" : "OFF", weather_at, retry_at);
+  diag_overlay_show(status);
+}
+#endif
+
 static void main_window_load(Window *window) {
   s_root_layer = window_get_root_layer(window);
   s_root_layer_bounds = layer_get_bounds(s_root_layer);
@@ -1015,6 +1048,11 @@ static void main_window_load(Window *window) {
 #endif
 
   quadrants_update(s_quadrants, s_current_time);
+#ifdef DIAGNOSTICS
+  // Last, so it draws over everything else.
+  diag_overlay_create(s_root_layer);
+  accel_tap_service_subscribe(diag_tap_handler);
+#endif
 
   Animation *animation = animation_create();
   animation_set_curve(animation, AnimationCurveEaseInOut);
@@ -1028,6 +1066,10 @@ static void main_window_load(Window *window) {
 }
 
 static void main_window_unload(Window *window) {
+#ifdef DIAGNOSTICS
+  accel_tap_service_unsubscribe();
+  diag_overlay_destroy();
+#endif
   layer_destroy(s_hour_hand_layer);
   rot_bitmap_layer_destroy(s_rainbow_hand_layer);
   layer_destroy(s_minute_hand_layer);

@@ -10,9 +10,30 @@ static DiagEvent ev(uint32_t time, uint8_t code){
 }
 
 static void test_wire_layout(void **state){
-  // The phone decodes 8-byte little-endian events from a 6-byte header.
-  assert_int_equal(sizeof(DiagEvent), 8);
-  assert_int_equal(sizeof(DiagRing), 6 + 8 * DIAG_RING_CAPACITY);
+  // The phone decodes 10-byte little-endian events from a 6-byte header, and
+  // the whole ring has to fit one AppMessage.
+  assert_int_equal(sizeof(DiagEvent), 10);
+  assert_int_equal(sizeof(DiagRing), 6 + 10 * DIAG_RING_CAPACITY);
+  assert_true(sizeof(DiagRing) <= 490);
+}
+
+static void test_repeats_fold_into_one(void **state){
+  DiagRing ring;
+  diag_ring_init(&ring);
+  diag_ring_push(&ring, (DiagEvent) { .time = 1, .code = DiagRequestBusy, .value = 64 });
+  for(uint32_t t = 2; t <= 200; t++){
+    diag_ring_push(&ring, (DiagEvent) { .time = t, .code = DiagRequestBusy, .value = 64 });
+  }
+  diag_ring_push(&ring, (DiagEvent) { .time = 201, .code = DiagRequestBusy, .value = 8 });  // different value
+  assert_int_equal(ring.count, 2);
+  DiagEvent out[DIAG_RING_CAPACITY];
+  assert_int_equal(diag_ring_copy(&ring, out, DIAG_RING_CAPACITY), 2);
+  assert_int_equal(out[0].time, 1);       // first occurrence kept
+  assert_int_equal(out[0].repeats, 199);
+  assert_int_equal(out[1].repeats, 0);
+  assert_int_equal(diag_ring_newest(&ring, 0)->value, 8);
+  assert_int_equal(diag_ring_newest(&ring, 1)->value, 64);
+  assert_null(diag_ring_newest(&ring, 2));
 }
 
 static void test_empty(void **state){
@@ -79,6 +100,7 @@ static void test_rejects_foreign_data(void **state){
 int main(void){
   const struct CMUnitTest tests[] = {
     cmocka_unit_test(test_wire_layout),
+    cmocka_unit_test(test_repeats_fold_into_one),
     cmocka_unit_test(test_empty),
     cmocka_unit_test(test_oldest_first_before_wrap),
     cmocka_unit_test(test_wrap_keeps_newest),

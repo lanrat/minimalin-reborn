@@ -17,11 +17,29 @@ bool diag_ring_valid(const DiagRing * ring){
 }
 
 void diag_ring_push(DiagRing * ring, const DiagEvent event){
+  if(ring->count > 0){
+    DiagEvent * const last = &ring->events[(ring->head + DIAG_RING_CAPACITY - 1) % DIAG_RING_CAPACITY];
+    if(last->code == event.code && last->detail == event.detail && last->value == event.value){
+      if(last->repeats < UINT16_MAX){
+        last->repeats++;
+      }
+      return;
+    }
+  }
   ring->events[ring->head] = event;
+  ring->events[ring->head].repeats = 0;
   ring->head = (ring->head + 1) % DIAG_RING_CAPACITY;
   if(ring->count < DIAG_RING_CAPACITY){
     ring->count++;
   }
+}
+
+// age 0 is the newest event, 1 the one before, and so on.
+const DiagEvent * diag_ring_newest(const DiagRing * ring, const uint16_t age){
+  if(age >= ring->count){
+    return NULL;
+  }
+  return &ring->events[(ring->head + 2 * DIAG_RING_CAPACITY - 1 - age) % DIAG_RING_CAPACITY];
 }
 
 uint16_t diag_ring_copy(const DiagRing * ring, DiagEvent * out, const uint16_t max){

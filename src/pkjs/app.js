@@ -38,10 +38,11 @@ var SEND_RETRIES = 3;
 var SEND_RETRY_DELAY = 2000;
 var send = function(dict, retriesLeft) {
   if (retriesLeft === undefined) retriesLeft = SEND_RETRIES;
+  var diagId = diag.sending(dict);
   Pebble.sendAppMessage(dict, function() {
-    diag.delivered(dict);
+    diag.delivered(dict, diagId);
   }, function(e) {
-    diag.notDelivered(dict, retriesLeft);
+    diag.notDelivered(dict, retriesLeft, diagId);
     if (retriesLeft > 0) {
       debug('sendAppMessage NACK, retrying:', dict);
       setTimeout(function() { send(dict, retriesLeft - 1); }, SEND_RETRY_DELAY);
@@ -191,6 +192,7 @@ var Weather = function(pebble){
   pebble.addEventListener('appmessage', function (e) {
     var dict = e.payload;
     debug('appmessage:', dict);
+    diag.received(dict);
     if(diag.enabled && dict['AppKeyDiagLog'] !== undefined) {
       diag.mergeWatchLog(dict['AppKeyDiagLog'], dict['AppKeyDiagRequest']);
     }

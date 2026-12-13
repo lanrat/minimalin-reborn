@@ -24,6 +24,11 @@ void diag_log(const DiagCode code, const uint8_t detail, const uint16_t value);
 void diag_request(const int32_t action);
 // Whether an outgoing message is this log (for the outbox callbacks).
 bool diag_is_upload(DictionaryIterator * iter);
+// The on-watch viewer: a layer over the whole face, hidden until shown. It
+// lists the newest events under a status line, for a few seconds.
+void diag_overlay_create(Layer * parent);
+void diag_overlay_destroy(void);
+void diag_overlay_show(const char * status);
 
 #define DIAG_LOG(code, detail, value) diag_log((code), (detail), (value))
 

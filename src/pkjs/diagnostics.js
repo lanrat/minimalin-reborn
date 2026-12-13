@@ -52,7 +52,9 @@ var LOCATION_ERRORS = { 1: 'PERMISSION_DENIED', 2: 'POSITION_UNAVAILABLE', 3: 'T
 var PHONE_EVENTS = {
   js_start: function(d) { return 'phone JS started (watch ' + d.platform + ', firmware ' + d.firmware + ')'; },
   request: function(d) { return 'weather request' + (d.number ? ' #' + d.number : '') + ' received from the watch'; },
-  location_ok: function(d) { return 'location OK (accuracy ' + d.accuracy + ' m, fix ' + d.ageSec + ' s old)'; },
+  location_ok: function(d) {
+    return 'location OK (accuracy ' + d.accuracy + ' m' + (typeof d.ageSec === 'number' ? ', fix ' + d.ageSec + ' s old' : '') + ')';
+  },
   location_error: function(d) {
     return 'location failed: ' + (LOCATION_ERRORS[d.code] || ('code ' + d.code)) + (d.message ? ' (' + d.message + ')' : '');
   },
@@ -67,12 +69,14 @@ var PHONE_EVENTS = {
   },
   fetch_timeout: function() { return 'weather request timed out'; },
   fetch_bad_response: function(d) { return 'weather service sent an unreadable reply (' + d.message + ')'; },
-  delivered: function(d) { return d.what + ' delivered to the watch'; },
-  send_retry: function(d) { return d.what + ' not delivered, retrying (' + d.left + ' left)'; },
-  send_failed: function(d) { return d.what + ' not delivered, gave up'; },
+  sending: function(d) { return 'sending ' + d.what + ' to the watch (#' + d.id + ')'; },
+  delivered: function(d) { return d.what + ' delivered to the watch' + (d.id ? ' (#' + d.id + ')' : ''); },
+  send_retry: function(d) { return d.what + ' not delivered, retrying (' + d.left + ' left)' + (d.id ? ' (#' + d.id + ')' : ''); },
+  send_failed: function(d) { return d.what + ' not delivered, gave up' + (d.id ? ' (#' + d.id + ')' : ''); },
+  received: function(d) { return 'message from the watch: ' + d.keys; },
   settings_opened: function() { return 'diagnostics report opened'; },
   watch_log: function(d) { return 'watch log received (' + d.added + ' new events)'; },
-  watch_log_timeout: function() { return 'watch log not received in time (watch not connected?)'; },
+  watch_log_timeout: function() { return 'watch log not received in time (nothing from the watch)'; },
   cleared: function() { return 'log cleared'; }
 };
 
@@ -111,14 +115,31 @@ var describe = function(dict) {
   return 'message';
 };
 
-var delivered = function(dict) {
-  var what = describe(dict);
-  // Only the weather traffic; the rest would just be noise.
-  if (what === 'weather' || what === 'failure report') log('delivered', { what: what });
+var sendCounter = 0;
+
+// Every message to the watch is logged with a number, and so is its outcome:
+// a send that never hears back either way shows up as one with no outcome.
+var sending = function(dict) {
+  if (!ENABLED) return 0;
+  sendCounter++;
+  log('sending', { what: describe(dict), id: sendCounter });
+  return sendCounter;
 };
 
-var notDelivered = function(dict, retriesLeft) {
-  log(retriesLeft > 0 ? 'send_retry' : 'send_failed', { what: describe(dict), left: retriesLeft });
+var delivered = function(dict, id) {
+  log('delivered', { what: describe(dict), id: id });
+};
+
+var notDelivered = function(dict, retriesLeft, id) {
+  log(retriesLeft > 0 ? 'send_retry' : 'send_failed', { what: describe(dict), left: retriesLeft, id: id });
+};
+
+// Every message from the watch, whatever it holds, so messages that arrive
+// but aren't recognised still show up.
+var received = function(dict) {
+  if (!ENABLED) return;
+  var keys = Object.keys(dict || {});
+  log('received', { keys: keys.length ? keys.join(', ') : '(empty)' });
 };
 
 var locationSaved = function() {
@@ -135,18 +156,21 @@ var u16 = function(b, i) { return b[i] | (b[i + 1] << 8); };
 var u32 = function(b, i) { return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0; };
 
 // The watch sends its stored ring (DiagRing in src/c/diag_ring.h): a 6-byte
-// header (version, reserved, head, count) then fixed 8-byte events
-// (time u32, code u8, detail u8, value u16), all little-endian. Returns the
-// events oldest first.
+// header (version, reserved, head, count) then fixed-size events, all
+// little-endian: time u32, code u8, detail u8, value u16, and from version 2
+// a u16 count of identical events folded in. Returns them oldest first.
 var decodeRing = function(bytes) {
-  if (!bytes || bytes.length < 6 || bytes[0] !== 1) return [];
-  var capacity = Math.floor((bytes.length - 6) / 8);
+  if (!bytes || bytes.length < 6) return [];
+  var size = { 1: 8, 2: 10 }[bytes[0]];
+  if (!size) return [];
+  var capacity = Math.floor((bytes.length - 6) / size);
   var head = u16(bytes, 2), count = u16(bytes, 4);
   if (head >= capacity || count > capacity) return [];
   var events = [];
   for (var i = 0; i < count; i++) {
-    var at = 6 + ((head - count + i + capacity) % capacity) * 8;
-    events.push({ t: u32(bytes, at) * 1000, c: bytes[at + 4], d: bytes[at + 5], v: u16(bytes, at + 6) });
+    var at = 6 + ((head - count + i + capacity) % capacity) * size;
+    events.push({ t: u32(bytes, at) * 1000, c: bytes[at + 4], d: bytes[at + 5], v: u16(bytes, at + 6),
+                  r: size >= 10 ? u16(bytes, at + 8) : 0 });
   }
   return events;
 };
@@ -162,11 +186,19 @@ var mergeWatchLog = function(bytes, watchNowSec) {
   }
   var stored = load(WATCH_KEY);
   var seen = {};
-  stored.forEach(function(e) { seen[[e.t, e.c, e.d, e.v].join()] = true; });
+  var index = {};
+  stored.forEach(function(e, i) { index[[e.t, e.c, e.d, e.v].join()] = i; });
   var added = 0;
   decodeRing(bytes).forEach(function(e) {
     var key = [e.t, e.c, e.d, e.v].join();
-    if (!seen[key]) { seen[key] = true; stored.push(e); added++; }
+    if (index[key] === undefined) {
+      index[key] = stored.length;
+      stored.push(e);
+      added++;
+    } else {
+      // The same event, its repeat count may have grown since.
+      stored[index[key]].r = Math.max(stored[index[key]].r || 0, e.r || 0);
+    }
   });
   stored.sort(function(a, b) { return a.t - b.t; });
   save(WATCH_KEY, stored, MAX_WATCH_EVENTS);
@@ -181,17 +213,16 @@ var mergeWatchLog = function(bytes, watchNowSec) {
 // Ask the watch for its log; then (on the reply, or after a few seconds
 // without one) call done.
 var fetchWatchLog = function(sendMessage, done) {
-  pendingWatchLog = done || null;
+  var waiting = done || function() {};
+  pendingWatchLog = waiting;
   sendMessage({ 'AppKeyDiagRequest': 1 });
-  if (done) {
-    setTimeout(function() {
-      if (pendingWatchLog === done) {
-        pendingWatchLog = null;
-        log('watch_log_timeout');
-        done();
-      }
-    }, WATCH_LOG_WAIT_MS);
-  }
+  setTimeout(function() {
+    if (pendingWatchLog === waiting) {
+      pendingWatchLog = null;
+      log('watch_log_timeout');
+      waiting();
+    }
+  }, WATCH_LOG_WAIT_MS);
 };
 
 var clear = function() {
@@ -225,7 +256,8 @@ var timeline = function() {
   });
   load(WATCH_KEY).forEach(function(e) {
     var text = WATCH_EVENTS[e.c] ? WATCH_EVENTS[e.c](e.d, e.v) : 'event ' + e.c + ' (' + e.d + ', ' + e.v + ')';
-    lines.push({ t: e.t + offset, who: 'watch', text: text, code: e.c, d: e.d, v: e.v });
+    if (e.r) text += ' (' + (e.r + 1) + ' times)';
+    lines.push({ t: e.t + offset, who: 'watch', text: text, code: e.c, d: e.d, v: e.v, r: e.r || 0 });
   });
   lines.sort(function(a, b) { return a.t - b.t; });
   return { lines: lines, offset: offset };
@@ -238,7 +270,9 @@ var summary = function(lines, offset) {
     for (var i = lines.length - 1; i >= 0; i--) if (test(lines[i])) return lines[i].t;
     return null;
   };
-  var count = function(test) { return recent.filter(test).length; };
+  var count = function(test) {
+    return recent.filter(test).reduce(function(n, l) { return n + 1 + (l.r || 0); }, 0);
+  };
   var tally = function(test, label) {
     var by = {};
     recent.filter(test).forEach(function(l) { var k = label(l); by[k] = (by[k] || 0) + 1; });
@@ -252,8 +286,25 @@ var summary = function(lines, offset) {
   recent.filter(phone('request')).forEach(function(l) { received[l.data.number] = true; });
   var lost = recent.filter(watch(5)).filter(function(l) { return !received[l.v]; }).length;
 
+  // Lookups the phone started that a JS restart cut off before they finished.
+  var interrupted = 0, open = false;
+  lines.filter(function(l) { return l.who === 'phone'; }).forEach(function(l) {
+    if (l.kind === 'request') open = true;
+    else if (/^(fetch_|location_none)/.test(l.kind)) open = false;
+    else if (l.kind === 'js_start' && open) { interrupted++; open = false; }
+  });
+  // Sends to the watch with no outcome at all (older than a minute).
+  var outcome = {};
+  lines.filter(function(l) { return l.who === 'phone' && l.data && l.data.id && l.kind !== 'sending'; })
+       .forEach(function(l) { outcome[l.data.id] = true; });
+  var unanswered = recent.filter(phone('sending')).filter(function(l) {
+    return !outcome[l.data.id] && l.t < Date.now() - 60000;
+  }).length;
+  var lastWatchLog = lastOf(phone('watch_log'));
+
   var out = [
     'Last weather shown on the watch: ' + ago(lastOf(watch(10))),
+    '  (as of the watch log last received: ' + ago(lastWatchLog) + ')',
     'Last weather fetched by the phone: ' + ago(lastOf(phone('fetch_ok'))),
     '',
     'Last 24 hours:',
@@ -262,7 +313,10 @@ var summary = function(lines, offset) {
       count(watch(1)) + ' watchface starts',
     '  phone: ' + count(phone('request')) + ' requests received, ' + count(phone('fetch_ok')) +
       ' fetched, ' + count(phone('js_start')) + ' JS starts',
-    '  requests sent by the watch but never logged by the phone: ' + lost
+    '  requests sent by the watch but never logged by the phone: ' + lost,
+    '  weather lookups cut off by a phone JS restart: ' + interrupted,
+    '  messages to the watch with no answer either way: ' + unanswered,
+    '  messages received from the watch: ' + count(phone('received'))
   ];
   var failures = [].concat(
     tally(watch(9), function(l) { return 'watch request not delivered: ' + result(l.v); }),
@@ -338,8 +392,10 @@ var reportPage = function(settingsUrl, header) {
 module.exports = {
   enabled: ENABLED,
   log: log,
+  sending: sending,
   delivered: delivered,
   notDelivered: notDelivered,
+  received: received,
   locationSaved: locationSaved,
   savedLocationAgeMin: savedLocationAgeMin,
   mergeWatchLog: mergeWatchLog,

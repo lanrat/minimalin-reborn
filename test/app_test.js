@@ -116,6 +116,9 @@ console.log('ok: saved settings are stored and forwarded to the watch');
 var diagKeys = function(store) { return Object.keys(store).filter(function(k) { return /^diag_/.test(k); }); };
 var phoneLog = function(store) { return JSON.parse(store.diag_phone_log || '[]'); };
 var events = function(store) { return phoneLog(store).map(function(e) { return e.e; }); };
+// The weather steps only, without the per-message 'sending'/'received' entries.
+var steps = function(store) { return events(store).filter(function(e) { return e !== 'sending' && e !== 'received'; }); };
+var find = function(store, name) { return phoneLog(store).filter(function(e) { return e.e === name; }); };
 var withAccuracy = function(ok) { ok({ coords: { latitude: 51.5, longitude: -0.12, accuracy: 35.4 }, timestamp: Date.now() - 4000 }); };
 
 // Normal builds: nothing is logged, and a diag_action reply is just settings.
@@ -128,26 +131,27 @@ console.log('ok: without diagnostics nothing is logged and Settings opens the se
 
 // A successful update, step by step, and no coordinates stored anywhere.
 r = run({ geo: withAccuracy, respond: OK, diagnostics: true, payload: { AppKeyWeatherRequest: 7 } });
-eq(events(r.store), ['request', 'location_ok', 'fetch_ok', 'delivered']);
-var log = phoneLog(r.store);
-eq(log[0].d, { number: 7 });
-eq(log[1].d, { accuracy: 35, ageSec: 4 });
+eq(steps(r.store), ['request', 'location_ok', 'fetch_ok', 'delivered']);
+eq(find(r.store, 'request')[0].d, { number: 7 });
+eq(find(r.store, 'location_ok')[0].d, { accuracy: 35, ageSec: 4 });
+eq(find(r.store, 'received')[0].d, { keys: 'AppKeyWeatherRequest' });
+eq(find(r.store, 'sending')[0].d, { what: 'weather', id: 1 });
+eq(find(r.store, 'delivered')[0].d, { what: 'weather', id: 1 });
 assert.ok(!/51\.5|0\.12/.test(JSON.stringify(diagKeys(r.store).map(function(k) { return r.store[k]; }))));
 console.log('ok: a successful update logs each step, without coordinates');
 
 // Location failure with and without a saved location; service and delivery errors.
 r = run({ geo: nowhere, respond: OK, diagnostics: true,
           store: { last_location: JSON.stringify({ latitude: 9, longitude: 8 }), diag_last_location_time: String(Date.now() - 90 * 60000) } });
-eq(events(r.store), ['request', 'location_error', 'location_saved', 'fetch_ok', 'delivered']);
-eq(phoneLog(r.store)[1].d, { code: 3, message: 'timeout' });
-eq(phoneLog(r.store)[2].d, { ageMin: 90 });
+eq(steps(r.store), ['request', 'location_error', 'location_saved', 'fetch_ok', 'delivered']);
+eq(find(r.store, 'location_error')[0].d, { code: 3, message: 'timeout' });
+eq(find(r.store, 'location_saved')[0].d, { ageMin: 90 });
 r = run({ geo: nowhere, respond: OK, diagnostics: true });
-eq(events(r.store), ['request', 'location_error', 'location_none', 'delivered']);
+eq(steps(r.store), ['request', 'location_error', 'location_none', 'delivered']);
 r = run({ geo: here, respond: function(x) { x.readyState = 4; x.status = 429; x.responseText = '{}'; x.onload(); }, diagnostics: true });
-assert.ok(events(r.store).indexOf('fetch_http_error') !== -1);
-eq(phoneLog(r.store).filter(function(e) { return e.e === 'fetch_http_error'; })[0].d.status, 429);
+eq(find(r.store, 'fetch_http_error')[0].d.status, 429);
 r = run({ geo: here, respond: OK, diagnostics: true, nack: function() { return true; } });
-eq(events(r.store).slice(-4), ['send_retry', 'send_retry', 'send_retry', 'send_failed']);
+eq(steps(r.store).slice(-4), ['send_retry', 'send_retry', 'send_retry', 'send_failed']);
 console.log('ok: location, service and delivery failures are each logged');
 
 // The watch's ring: oldest first across the wrap, deduplicated when sent again.
@@ -178,7 +182,7 @@ listener({ payload: { AppKeyDiagLog: bytes, AppKeyDiagRequest: nowSec } });
 listener({ payload: { AppKeyDiagLog: bytes, AppKeyDiagRequest: nowSec } });
 var stored = JSON.parse(r.store.diag_watch_log);
 eq(stored.map(function(e) { return e.c; }), [3, 5, 9, 2, 5, 8, 10]);
-eq(phoneLog(r.store).filter(function(e) { return e.e === 'watch_log'; }).map(function(e) { return e.d.added; }), [7, 0]);
+eq(find(r.store, 'watch_log').map(function(e) { return e.d.added; }), [7, 0]);
 console.log('ok: the watch log decodes oldest first across the wrap and merges without duplicates');
 
 // The report: Settings asks the watch for its log, then opens a data: page.
@@ -222,6 +226,61 @@ sentBefore = r.sent.length;
 r.listeners.webviewclosed.forEach(function(f) { f({ response: encodeURIComponent(JSON.stringify({ diag_action: 'clear' })) }); });
 eq(r.sent.slice(sentBefore), [{ AppKeyDiagRequest: 2 }]);
 assert.ok(!('diag_watch_log' in r.store));
-eq(events(r.store), ['cleared']);
+eq(steps(r.store)[0], 'cleared');
+assert.strictEqual(find(r.store, 'watch_log').length, 0);
 eq(JSON.parse(r.store.config), { military_time: true });
 console.log('ok: Clear log empties both logs and leaves the settings alone');
+
+// Version 2 of the watch's ring: 10-byte events with a repeat count.
+var ringBytesV2 = function(list, head, capacity) {
+  var b = new Array(6 + 10 * capacity).fill(0);
+  b[0] = 2; b[2] = head & 255; b[3] = head >> 8; b[4] = list.length & 255; b[5] = list.length >> 8;
+  list.forEach(function(e, i) {
+    var at = 6 + ((head - list.length + i + capacity) % capacity) * 10;
+    [0, 1, 2, 3].forEach(function(k) { b[at + k] = (e.t >>> (8 * k)) & 255; });
+    b[at + 4] = e.c; b[at + 5] = e.d || 0; b[at + 6] = (e.v || 0) & 255; b[at + 7] = (e.v || 0) >> 8;
+    b[at + 8] = (e.r || 0) & 255; b[at + 9] = (e.r || 0) >> 8;
+  });
+  return b;
+};
+r = run({ geo: here, respond: OK, diagnostics: true });
+listener = r.listeners.appmessage[0];
+listener({ payload: { AppKeyDiagLog: ringBytesV2([{ t: nowSec - 3600, c: 5, v: 9 }, { t: nowSec - 3599, c: 6, v: 64, r: 44 }], 0, 48), AppKeyDiagRequest: nowSec } });
+// The same event again, now repeated more: one entry, updated count.
+listener({ payload: { AppKeyDiagLog: ringBytesV2([{ t: nowSec - 3600, c: 5, v: 9 }, { t: nowSec - 3599, c: 6, v: 64, r: 59 }], 0, 48), AppKeyDiagRequest: nowSec } });
+stored = JSON.parse(r.store.diag_watch_log);
+eq(stored.map(function(e) { return [e.c, e.r]; }), [[5, 0], [6, 59]]);
+r.listeners.showConfiguration.forEach(function(f) { f(); });
+r.drain();
+html = decodeURIComponent(r.opened[0].slice('data:text/html;charset=utf-8,'.length));
+assert.ok(html.indexOf('outbox busy (BUSY) (60 times)') !== -1);
+console.log('ok: version 2 watch logs decode with repeat counts, updated when sent again');
+
+// Messages from the watch the JS doesn't recognise are still logged.
+r = run({ geo: here, respond: OK, diagnostics: true, payload: { 15: 1 } });
+eq(find(r.store, 'received')[0].d, { keys: '15' });
+assert.strictEqual(find(r.store, 'request').length, 0);
+console.log('ok: every message from the watch is logged, recognised or not');
+
+// A send that never hears back, a lookup cut off by a JS restart, and a
+// watch that doesn't answer the log request after a restart.
+r = run({ geo: function() {}, respond: OK, diagnostics: true, Date: (function() {
+  var RealDate = Date, offset = 0;
+  var Fake = function(a) { return a === undefined ? new RealDate(RealDate.now() + offset) : new RealDate(a); };
+  Fake.now = function() { return RealDate.now() + offset; };
+  Fake.advance = function(ms) { offset += ms; };
+  global.__fakeDate = Fake;
+  return Fake;
+})() });
+// geo never answers: the lookup is still open when the JS starts again.
+r.ctx.Pebble.sendAppMessage = function(d) { r.sent.push(d); };  // no answer either way
+r.listeners.ready.forEach(function(f) { f({}); });
+r.drain();
+global.__fakeDate.advance(5 * 60000);
+r.listeners.showConfiguration.forEach(function(f) { f(); });
+r.drain();
+html = decodeURIComponent(r.opened[0].slice('data:text/html;charset=utf-8,'.length));
+assert.ok(html.indexOf('weather lookups cut off by a phone JS restart: 1') !== -1);
+assert.ok(/messages to the watch with no answer either way: [1-9]/.test(html));
+assert.ok(find(r.store, 'watch_log_timeout').length >= 2);  // after JS start, and for the report
+console.log('ok: the summary flags cut-off lookups, unanswered sends and a silent watch');

@@ -30,14 +30,16 @@ typedef enum {
 } DiagCode;
 
 typedef struct __attribute__((packed)) {
-  uint32_t time;   // watch clock, seconds since the epoch (UTC)
-  uint8_t code;    // DiagCode
+  uint32_t time;     // watch clock, seconds since the epoch (UTC), first occurrence
+  uint8_t code;      // DiagCode
   uint8_t detail;
   uint16_t value;
-} DiagEvent;       // 8 bytes, little-endian on the wire
+  uint16_t repeats;  // further identical events folded into this one
+} DiagEvent;         // 10 bytes, little-endian on the wire
 
-#define DIAG_RING_CAPACITY 60
-#define DIAG_RING_VERSION 1
+// 48 events keep the whole ring (486 bytes) inside one AppMessage.
+#define DIAG_RING_CAPACITY 48
+#define DIAG_RING_VERSION 2
 
 typedef struct __attribute__((packed)) {
   uint8_t version;
@@ -51,7 +53,11 @@ void diag_ring_init(DiagRing * ring);
 // True if a ring read back from storage is one this code wrote; otherwise the
 // caller should start over with diag_ring_init.
 bool diag_ring_valid(const DiagRing * ring);
-// Adds an event, overwriting the oldest once full.
+// Adds an event, overwriting the oldest once full. An event identical to the
+// newest one (same code, detail and value) only bumps that one's repeat count,
+// so something failing every minute can't push the start of the trouble out.
 void diag_ring_push(DiagRing * ring, const DiagEvent event);
+// The newest event, or NULL when empty.
+const DiagEvent * diag_ring_newest(const DiagRing * ring, const uint16_t age);
 // Copies the events oldest first into out (room for max); returns how many.
 uint16_t diag_ring_copy(const DiagRing * ring, DiagEvent * out, const uint16_t max);
