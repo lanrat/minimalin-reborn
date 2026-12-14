@@ -291,7 +291,7 @@ var summary = function(lines, offset) {
   // Lookups the phone started that a JS restart cut off before they finished.
   var interrupted = 0, open = false;
   lines.filter(function(l) { return l.who === 'phone'; }).forEach(function(l) {
-    if (l.kind === 'request') open = true;
+    if (l.kind === 'update') open = true;
     else if (/^(fetch_|location_none)/.test(l.kind)) open = false;
     else if (l.kind === 'js_start' && open) { interrupted++; open = false; }
   });
@@ -308,6 +308,9 @@ var summary = function(lines, offset) {
     'Last weather shown on the watch: ' + ago(lastOf(watch(10))),
     '  (as of the watch log last received: ' + ago(lastWatchLog) + ')',
     'Last weather fetched by the phone: ' + ago(lastOf(phone('fetch_ok'))),
+    'Last weather delivered to the watch: ' + ago(lastOf(function(l) {
+      return l.who === 'phone' && l.kind === 'delivered' && l.data.what === 'weather';
+    })),
     '',
     'Last 24 hours:',
     '  watch: ' + count(watch(5)) + ' requests sent, ' + count(watch(8)) + ' delivered, ' +

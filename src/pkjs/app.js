@@ -79,6 +79,11 @@ var Weather = function(pebble){
   // interval. Requests from the watch still start an update straight away.
   var LAST_DELIVERED_KEY = 'weather_last_delivered';
   var LAST_ATTEMPT_KEY = 'weather_last_attempt';
+  // Set while a lookup is under way and cleared once it ends (delivered,
+  // failed or timed out). Still set when a new JS starts means the phone app
+  // restarted the JS mid-lookup, which it does on most Bluetooth reconnects,
+  // often seconds after a timer has started a lookup.
+  var OPEN_ATTEMPT_KEY = 'weather_attempt_open';
   var CHECK_INTERVAL = 60 * 1000;
   // Updates the phone starts itself are at least this far apart, so a failing
   // lookup doesn't hit the weather service every minute.
@@ -92,6 +97,10 @@ var Weather = function(pebble){
     return Number(localStorage.getItem(key)) || 0;
   };
 
+  var closeAttempt = function() {
+    try { localStorage.removeItem(OPEN_ATTEMPT_KEY); } catch (e) {}
+  };
+
   var finish = function() {
     if (inFlight) {
       clearTimeout(inFlight);
@@ -101,6 +110,7 @@ var Weather = function(pebble){
 
   var sendFailed = function() {
     send({ 'AppKeyWeatherFailed': 1 });
+    closeAttempt();
     finish();
   };
 
@@ -175,6 +185,7 @@ var Weather = function(pebble){
       diag.log('fetch_ok', { ms: Date.now() - started });
       send(data, undefined, function() {
         try { localStorage.setItem(LAST_DELIVERED_KEY, String(Date.now())); } catch (e) {}
+        closeAttempt();
       });
       finish();
     };
@@ -230,22 +241,27 @@ var Weather = function(pebble){
       diag.log('update_skipped', { reason: reason });
       return;
     }
-    inFlight = setTimeout(function() { inFlight = null; }, LOOKUP_TIMEOUT);
-    try { localStorage.setItem(LAST_ATTEMPT_KEY, String(Date.now())); } catch (e) {}
+    inFlight = setTimeout(function() { inFlight = null; closeAttempt(); }, LOOKUP_TIMEOUT);
+    try {
+      localStorage.setItem(LAST_ATTEMPT_KEY, String(Date.now()));
+      localStorage.setItem(OPEN_ATTEMPT_KEY, '1');
+    } catch (e) {}
     diag.log('update', { reason: reason });
     window.navigator.geolocation.getCurrentPosition(locationSuccess, locationError, LOCATION_OPTS);
   };
 
   // An update the phone starts itself: only when weather is on, the last
-  // delivered reading is due for a refresh, and the last try wasn't recent.
+  // delivered reading is due for a refresh, and the last try wasn't recent,
+  // unless that try was cut off by a JS restart before it ended.
   var updateIfDue = function(reason) {
     var config = Config('config').load();
     if (config.weather_enabled === false) return;
     var refresh = (Number(config.refresh_rate) || 20) * 60 * 1000;
     var now = Date.now();
     if (now - storedTime(LAST_DELIVERED_KEY) < refresh - 30 * 1000) return;
-    if (now - storedTime(LAST_ATTEMPT_KEY) < RETRY_MIN) return;
-    update(reason);
+    var cutOff = !inFlight && localStorage.getItem(OPEN_ATTEMPT_KEY) !== null;
+    if (!cutOff && now - storedTime(LAST_ATTEMPT_KEY) < RETRY_MIN) return;
+    update(cutOff ? reason + ', last lookup cut off' : reason);
   };
 
   pebble.addEventListener('appmessage', function (e) {

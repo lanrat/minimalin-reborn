@@ -335,6 +335,25 @@ r.tick(); r.tick(); r.tick(); r.drain();
 assert.strictEqual(r.xhrs.length, 1);
 console.log('ok: failed lookups are not retried every minute');
 
+// The phone app restarts the JS mid-lookup (as it does on Bluetooth
+// reconnects): the new JS retries at once instead of waiting 5 minutes.
+r = run({ geo: function() {}, respond: OK, diagnostics: true, payload: {}, noDrain: true });
+r.listeners.ready.forEach(function(f) { f({}); });           // lookup starts, never ends
+var r2 = run({ geo: here, respond: OK, diagnostics: true, payload: {}, store: r.store });
+r2.listeners.ready.forEach(function(f) { f({}); });
+assert.strictEqual(r2.xhrs.length, 1);
+eq(find(r2.store, 'update').map(function(e) { return e.d.reason; }),
+   ['phone JS start', 'phone JS start, last lookup cut off']);
+assert.strictEqual(r2.store.weather_attempt_open, undefined);
+assert.ok(deliveredAt(r2.store) > 0);
+// A lookup that ended in failure is not a cut-off: the 5-minute wait holds.
+r = run({ geo: here, respond: function(x) { x.readyState = 4; x.status = 503; x.responseText = ''; x.onload(); }, payload: {} });
+r.listeners.ready.forEach(function(f) { f({}); });
+r2 = run({ geo: here, respond: OK, payload: {}, store: r.store });
+r2.listeners.ready.forEach(function(f) { f({}); });
+assert.strictEqual(r2.xhrs.length, 0);
+console.log('ok: a lookup cut off by a JS restart is retried when the JS starts again');
+
 // Weather switched off: the phone never starts lookups on its own.
 r = run({ geo: here, respond: OK, payload: {}, store: { config: JSON.stringify({ weather_enabled: false }) } });
 r.listeners.ready.forEach(function(f) { f({}); });
