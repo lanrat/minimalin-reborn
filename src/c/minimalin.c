@@ -927,9 +927,35 @@ static void format_clock(const time_t when, char * out, const size_t size){
   snprintf(out, size, "%02d:%02d", t->tm_hour, t->tm_min);
 }
 
-// A flick of the wrist shows the watch's own log for a few seconds, under a
-// status line: Bluetooth, the shown reading's time, and the next retry.
+// Two flicks of the wrist within a couple of seconds show the watch's own log
+// for a few seconds, and one flick closes it (watchfaces get no buttons, so
+// Back can't). A single flick opened it before, which arm movement set off too
+// often. One sharp flick can register as two taps a few ms apart, so taps
+// closer than DIAG_TAP_MIN_GAP_MS don't count as a double.
+#define DIAG_TAP_MIN_GAP_MS 300
+#define DIAG_TAP_MAX_GAP_MS 2000
+#define DIAG_TAP_CLOSE_GUARD_MS 500
+
 static void diag_tap_handler(AccelAxisType axis, int32_t direction){
+  static uint64_t s_last_tap;
+  static uint64_t s_opened_at;
+  const uint64_t now = now_ms();
+  if(diag_overlay_visible()){
+    if(now - s_opened_at >= DIAG_TAP_CLOSE_GUARD_MS){
+      diag_overlay_hide();
+    }
+    return;
+  }
+  const uint64_t gap = now - s_last_tap;
+  if(s_last_tap == 0 || gap < DIAG_TAP_MIN_GAP_MS || gap > DIAG_TAP_MAX_GAP_MS){
+    // The first of a possible double (or a bounce of it).
+    if(s_last_tap == 0 || gap > DIAG_TAP_MAX_GAP_MS){
+      s_last_tap = now;
+    }
+    return;
+  }
+  s_last_tap = 0;
+  s_opened_at = now;
   char weather_at[8];
   char retry_at[8];
   format_clock(s_context.weather.timestamp, weather_at, sizeof(weather_at));

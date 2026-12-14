@@ -29,6 +29,8 @@ bool diag_is_upload(DictionaryIterator * iter);
 void diag_overlay_create(Layer * parent);
 void diag_overlay_destroy(void);
 void diag_overlay_show(const char * status);
+void diag_overlay_hide(void);
+bool diag_overlay_visible(void);
 
 #define DIAG_LOG(code, detail, value) diag_log((code), (detail), (value))
 

@@ -10,7 +10,7 @@
 #define DIAG_FLUSH_EVERY 4
 #define DIAG_UPLOAD_ATTEMPTS 5
 #define DIAG_UPLOAD_RETRY_MS 1000
-#define DIAG_OVERLAY_MS 10000
+#define DIAG_OVERLAY_MS 8000
 #define DIAG_OVERLAY_LINES 9
 
 static DiagRing s_ring;
@@ -167,6 +167,19 @@ static void overlay_update(Layer * layer, GContext * ctx){
 static void overlay_hide(void * context){
   s_overlay_timer = NULL;
   layer_set_hidden(s_overlay, true);
+}
+
+void diag_overlay_hide(void){
+  if(s_overlay_timer){
+    app_timer_cancel(s_overlay_timer);
+  }
+  if(s_overlay){
+    overlay_hide(NULL);
+  }
+}
+
+bool diag_overlay_visible(void){
+  return s_overlay && !layer_get_hidden(s_overlay);
 }
 
 void diag_overlay_create(Layer * parent){

@@ -68,9 +68,9 @@ and its outcome, Bluetooth drops, and when the shown reading goes dimmed or
 hidden; the phone logs location, the weather fetch and delivery, and every
 message it sends to or receives from the watch. Opening the watchface's
 Settings in the Pebble app then shows a report of both instead of the settings
-page, with a button to copy it and a link on to the settings. A flick of the
-wrist shows the watch's own recent events on the watch for 10 seconds, which
-works even when nothing gets through to the phone; the same events go to
+page, with a button to copy it and a link on to the settings. Two quick flicks of
+the wrist show the watch's own recent events on the watch; one more flick, or
+8 seconds, hides them. This works even when nothing gets through to the phone; the same events go to
 `pebble logs`.
 Normal builds compile none of the watch side (`DIAGNOSTICS` is unset), and
 the phone side is switched off in them.
