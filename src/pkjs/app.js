@@ -33,12 +33,14 @@ var Config = function(name){
 // mid-launch). A dropped weather reply or ready message otherwise just vanished.
 var SEND_RETRIES = 3;
 var SEND_RETRY_DELAY = 2000;
-var send = function(dict, retriesLeft) {
+var send = function(dict, retriesLeft, onDelivered) {
   if (retriesLeft === undefined) retriesLeft = SEND_RETRIES;
-  Pebble.sendAppMessage(dict, function() {}, function(e) {
+  Pebble.sendAppMessage(dict, function() {
+    if (onDelivered) onDelivered();
+  }, function(e) {
     if (retriesLeft > 0) {
       debug('sendAppMessage NACK, retrying:', dict);
-      setTimeout(function() { send(dict, retriesLeft - 1); }, SEND_RETRY_DELAY);
+      setTimeout(function() { send(dict, retriesLeft - 1, onDelivered); }, SEND_RETRY_DELAY);
     } else {
       debug('sendAppMessage failed, giving up:', dict);
     }
@@ -61,8 +63,52 @@ var Weather = function(pebble){
   // last were beats a blank.
   var LAST_LOCATION_KEY = 'last_location';
 
+  // The phone keeps the watch's weather up to date itself, rather than only
+  // answering the watch's requests. PebbleOS can leave a watch app's outgoing
+  // messages stuck "busy" until the app restarts, after which no request
+  // arrives while messages from the phone still get through
+  // (coredevices/PebbleOS#3446). And on Android the Pebble app drops the
+  // connection and restarts this JS several times an hour, killing lookups
+  // part-way (coredevices/mobileapp#570). So the phone updates when its JS
+  // starts, on a timer while it runs, and after settings change, whenever the
+  // last reading it delivered is older than the refresh interval. Requests from
+  // the watch still start an update straight away. When the watch's requests
+  // work, the timer finds the weather fresh and does nothing.
+  var LAST_DELIVERED_KEY = 'weather_last_delivered';
+  var LAST_ATTEMPT_KEY = 'weather_last_attempt';
+  // Set while a lookup is under way and cleared once it ends (delivered,
+  // failed or timed out). Still set when a new JS starts means the phone app
+  // restarted the JS mid-lookup, which it does on most Bluetooth reconnects,
+  // often seconds after a timer has started a lookup.
+  var OPEN_ATTEMPT_KEY = 'weather_attempt_open';
+  var CHECK_INTERVAL = 60 * 1000;
+  // Updates the phone starts itself are at least this far apart, so a failing
+  // lookup doesn't hit the weather service every minute.
+  var RETRY_MIN = 5 * 60 * 1000;
+  // A lookup that never finishes (e.g. a location fix that never answers)
+  // stops blocking new ones after this long.
+  var LOOKUP_TIMEOUT = 90 * 1000;
+  var inFlight = null;
+
+  var storedTime = function(key) {
+    return Number(localStorage.getItem(key)) || 0;
+  };
+
+  var closeAttempt = function() {
+    try { localStorage.removeItem(OPEN_ATTEMPT_KEY); } catch (e) {}
+  };
+
+  var finish = function() {
+    if (inFlight) {
+      clearTimeout(inFlight);
+      inFlight = null;
+    }
+  };
+
   var sendFailed = function() {
     send({ 'AppKeyWeatherFailed': 1 });
+    closeAttempt();
+    finish();
   };
 
   // Map WMO weather code + is_day to icon charCode for custom font
@@ -130,7 +176,11 @@ var Weather = function(pebble){
         return;
       }
       debug('fetchWeather success, sending:', data);
-      send(data);
+      send(data, undefined, function() {
+        try { localStorage.setItem(LAST_DELIVERED_KEY, String(Date.now())); } catch (e) {}
+        closeAttempt();
+      });
+      finish();
     };
     req.onerror = function() {
       debug('fetchWeather network error:', req.status, req.statusText);
@@ -168,20 +218,56 @@ var Weather = function(pebble){
     }
   };
 
+  // One lookup at a time: location, fetch, send.
+  var update = function(reason) {
+    if (inFlight) {
+      debug('Weather update skipped (' + reason + '): one is already running');
+      return;
+    }
+    debug('Weather update:', reason);
+    inFlight = setTimeout(function() { inFlight = null; closeAttempt(); }, LOOKUP_TIMEOUT);
+    try {
+      localStorage.setItem(LAST_ATTEMPT_KEY, String(Date.now()));
+      localStorage.setItem(OPEN_ATTEMPT_KEY, '1');
+    } catch (e) {}
+    window.navigator.geolocation.getCurrentPosition(locationSuccess, locationError, LOCATION_OPTS);
+  };
+
+  // An update the phone starts itself: only when weather is on, the last
+  // delivered reading is due for a refresh, and the last try wasn't recent,
+  // unless that try was cut off by a JS restart before it ended.
+  var updateIfDue = function(reason) {
+    var config = Config('config').load();
+    if (config.weather_enabled === false) return;
+    var refresh = (Number(config.refresh_rate) || 20) * 60 * 1000;
+    var now = Date.now();
+    if (now - storedTime(LAST_DELIVERED_KEY) < refresh - 30 * 1000) return;
+    var cutOff = !inFlight && localStorage.getItem(OPEN_ATTEMPT_KEY) !== null;
+    if (!cutOff && now - storedTime(LAST_ATTEMPT_KEY) < RETRY_MIN) return;
+    update(cutOff ? reason + ', last lookup cut off' : reason);
+  };
+
   pebble.addEventListener('appmessage', function (e) {
     var dict = e.payload;
     debug('appmessage:', dict);
     if(dict['AppKeyWeatherRequest']) {
-      debug('Weather request received, requesting geolocation...');
-      window.navigator.geolocation.getCurrentPosition(locationSuccess, locationError, LOCATION_OPTS);
+      update('watch request');
     }
   });
+
+  return { update: update, updateIfDue: updateIfDue, checkInterval: CHECK_INTERVAL };
 }(Pebble);
 
+
+var updateTimer = null;
 
 Pebble.addEventListener('ready', function (e) {
   debug('JS ready');
   send({ 'AppKeyJsReady': 1 });
+  Weather.updateIfDue('phone JS start');
+  if (!updateTimer) {
+    updateTimer = setInterval(function() { Weather.updateIfDue('timer'); }, Weather.checkInterval);
+  }
 });
 
 
@@ -236,5 +322,8 @@ Pebble.addEventListener('webviewclosed', function(e) {
     }
     dict['AppKeyConfig'] = 1;
     send(dict);
+    // The watch asks for fresh weather after new settings, but in case its
+    // request can't get through, start the update from here too.
+    if (configData.weather_enabled !== false) Weather.update('settings changed');
   }
 });
