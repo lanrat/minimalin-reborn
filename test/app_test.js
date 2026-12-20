@@ -325,6 +325,7 @@ console.log('ok: the timer updates once the delivered weather is older than the 
 r = run({ geo: here, respond: OK, payload: {},
           store: { config: JSON.stringify({ refresh_rate: 40 }), weather_last_delivered: String(now - 30 * 60000) } });
 r.listeners.ready.forEach(function(f) { f({}); });
+r.tick(); r.drain();
 assert.strictEqual(r.xhrs.length, 0);
 console.log('ok: the refresh interval from the settings is respected');
 
@@ -371,9 +372,12 @@ pending[0]({ coords: { latitude: 1, longitude: 2 } });
 assert.strictEqual(r.xhrs.length, 1);
 console.log('ok: only one lookup runs at a time');
 
-// New settings: the phone starts an update itself, in case the watch can't ask.
+// New settings: the phone starts an update itself, in case the watch can't ask;
+// not when the new settings turn weather off.
 r = run({ geo: here, respond: OK, payload: {}, store: { weather_last_delivered: String(Date.now()) } });
-before = r.xhrs.length;
 r.listeners.webviewclosed.forEach(function(f) { f({ response: encodeURIComponent(JSON.stringify({ temperature_unit: 1, weather_enabled: true })) }); });
-assert.strictEqual(r.xhrs.length, before + 1);
+assert.strictEqual(r.xhrs.length, 1);
+r = run({ geo: here, respond: OK, payload: {} });
+r.listeners.webviewclosed.forEach(function(f) { f({ response: encodeURIComponent(JSON.stringify({ weather_enabled: false })) }); });
+assert.strictEqual(r.xhrs.length, 0);
 console.log('ok: changing settings starts an update from the phone');

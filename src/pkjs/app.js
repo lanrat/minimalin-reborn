@@ -71,12 +71,15 @@ var Weather = function(pebble){
 
   // The phone keeps the watch's weather up to date itself, rather than only
   // answering the watch's requests. PebbleOS can leave a watch app's outgoing
-  // messages stuck "busy" until the app restarts (the watch's request is
-  // delivered, but the system never hears it went), and then no request ever
-  // arrives, while messages from the phone still get through. So the phone
-  // updates when its JS starts, on a timer while it runs, and after settings
-  // change, whenever the last reading it delivered is older than the refresh
-  // interval. Requests from the watch still start an update straight away.
+  // messages stuck "busy" until the app restarts, after which no request
+  // arrives while messages from the phone still get through
+  // (coredevices/PebbleOS#3446). And on Android the Pebble app drops the
+  // connection and restarts this JS several times an hour, killing lookups
+  // part-way (coredevices/mobileapp#570). So the phone updates when its JS
+  // starts, on a timer while it runs, and after settings change, whenever the
+  // last reading it delivered is older than the refresh interval. Requests from
+  // the watch still start an update straight away. When the watch's requests
+  // work, the timer finds the weather fresh and does nothing.
   var LAST_DELIVERED_KEY = 'weather_last_delivered';
   var LAST_ATTEMPT_KEY = 'weather_last_attempt';
   // Set while a lookup is under way and cleared once it ends (delivered,
@@ -239,8 +242,10 @@ var Weather = function(pebble){
   var update = function(reason) {
     if (inFlight) {
       diag.log('update_skipped', { reason: reason });
+      debug('Weather update skipped (' + reason + '): one is already running');
       return;
     }
+    debug('Weather update:', reason);
     inFlight = setTimeout(function() { inFlight = null; closeAttempt(); }, LOOKUP_TIMEOUT);
     try {
       localStorage.setItem(LAST_ATTEMPT_KEY, String(Date.now()));
@@ -272,7 +277,6 @@ var Weather = function(pebble){
       diag.mergeWatchLog(dict['AppKeyDiagLog'], dict['AppKeyDiagRequest']);
     }
     if(dict['AppKeyWeatherRequest']) {
-      debug('Weather request received, requesting geolocation...');
       // Diagnostics builds number their requests; others always send 1.
       diag.log('request', { number: dict['AppKeyWeatherRequest'] });
       update('watch request');
